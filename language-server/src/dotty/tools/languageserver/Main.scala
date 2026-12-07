@@ -45,6 +45,20 @@ object Log {
 object Main {
 
   private val InternalErrorCode = -32603
+  private val RequestCancelledCode = -32800
+  private val ContentModifiedCode = -32801
+
+  /** Requests an editor re-sends for every document version (VS Code: after each keystroke).
+   *  One still queued behind a later `didChange`/`didClose` of its document is answered with
+   *  `ContentModified` instead of being computed: typing fast queued a full typecheck per
+   *  keystroke for each of these, and the worker fell seconds behind (an apparent hang).
+   *  Explicit user actions (definition, completion, rename, ...) are always computed unless
+   *  the client cancels them. */
+  private val PerVersionMethods = Set(
+    "textDocument/semanticTokens/full",
+    "textDocument/inlayHint",
+    "textDocument/codeAction",
+    "textDocument/documentHighlight")
 
   /** How long the server waits with no incoming message before shutting
    *  itself down (`System.exit(0)`, same path as an explicit `exit`
@@ -92,8 +106,8 @@ object Main {
 
     def sendResult(idRaw: Array[Byte], resultBytes: Array[Byte]): Unit =
       writeFramed(writeToArray(ResponseEnvelope(idRaw, resultBytes)))
-    def sendError(idRaw: Array[Byte], message: String): Unit =
-      writeFramed(writeToArray(ErrorEnvelope(idRaw, InternalErrorCode, message)))
+    def sendError(idRaw: Array[Byte], message: String, code: Int = InternalErrorCode): Unit =
+      writeFramed(writeToArray(ErrorEnvelope(idRaw, code, message)))
     def sendNotification(method: String, paramsBytes: Array[Byte]): Unit =
       writeFramed(writeToArray(NotificationEnvelope(method, paramsBytes)))
     // Error type = 1, see ShowMessageParams's doc comment (Lsp.scala) --
@@ -140,11 +154,36 @@ object Main {
       idleChecker.start()
     }
 
+    // Ids (raw JSON) of requests the client cancelled, recorded by the reader thread as soon as
+    // `$/cancelRequest` arrives, so the worker skips them instead of computing them in turn.
+    val cancelled = java.util.concurrent.ConcurrentHashMap.newKeySet[String]()
+    // Per document URI: didChange/didClose notifications read but not yet applied by the worker.
+    val queuedEdits = new java.util.concurrent.ConcurrentHashMap[String, Integer]()
+    def docUri(env: IncomingEnvelope): String =
+      try {
+        val p = readFromArray(env.paramsRaw)(using documentSymbolParamsCodec)
+        if (p == null || p.textDocument == null) null else p.textDocument.uri
+      } catch { case _: Throwable => null }
+
     var inlayHintRefreshSupport = false
     var refreshRequestId = 0
 
     def handle(env: IncomingEnvelope): Unit = {
       val isRequest = env.idRaw != null
+      val idKey = if (isRequest) new String(env.idRaw, "UTF-8") else null
+      if (isRequest && cancelled.remove(idKey)) {
+        Log(s"<- ${env.method} cancelled before it ran")
+        sendError(env.idRaw, "Request cancelled", RequestCancelledCode)
+        return
+      }
+      if (isRequest && PerVersionMethods(env.method)) {
+        val uri = docUri(env)
+        if (uri != null && queuedEdits.getOrDefault(uri, Integer.valueOf(0)).intValue > 0) {
+          Log(s"<- ${env.method} skipped: document changed since")
+          sendError(env.idRaw, "Content modified", ContentModifiedCode)
+          return
+        }
+      }
       try {
         Log(s"-> ${env.method}")
         env.method match {
@@ -228,7 +267,6 @@ object Main {
           case "textDocument/codeAction" =>
             val params = readFromArray(env.paramsRaw)(using codeActionParamsCodec)
             sendResult(env.idRaw, writeToArray(server.codeAction(params))(using codeActionListCodec))
-          case "$/cancelRequest" => () // no cancellation support -- see docs/findings.md
           case other =>
             Log(s"<- $other UNSUPPORTED")
             if (isRequest) sendError(env.idRaw, s"Unsupported method: $other")
@@ -240,6 +278,9 @@ object Main {
           t.printStackTrace()
           if (isRequest) sendError(env.idRaw, s"${t.getClass.getName}: ${t.getMessage}")
           else sendShowMessage(s"scalino-lsp: ${env.method} failed: ${t.getClass.getName}: ${t.getMessage}")
+      } finally {
+        // A cancel that arrived while the request ran (or for an id never seen) must not leak.
+        if (isRequest) cancelled.remove(idKey)
       }
     }
 
@@ -295,6 +336,21 @@ object Main {
           if (env.method == "exit") {
             Log("-> exit")
             System.exit(0)
+          } else if (env.method == "$/cancelRequest") {
+            try {
+              val p = readFromArray(env.paramsRaw)(using cancelParamsCodec)
+              // Cancels of requests already answered are never removed by the worker; ids are
+              // tiny, but don't let a long session grow the set without bound.
+              if (cancelled.size > 10000) cancelled.clear()
+              if (p != null && p.idRaw != null) cancelled.add(new String(p.idRaw, "UTF-8"))
+            } catch { case _: Throwable => () }
+          } else if (env.method == "textDocument/didChange" || env.method == "textDocument/didClose") {
+            val uri = docUri(env)
+            if (uri != null) queuedEdits.merge(uri, Integer.valueOf(1), (a: Integer, b: Integer) => Integer.valueOf(a.intValue + b.intValue))
+            queue.put { () =>
+              try handle(env)
+              finally if (uri != null) queuedEdits.computeIfPresent(uri, (_: String, n: Integer) => if (n.intValue <= 1) null else Integer.valueOf(n.intValue - 1))
+            }
           } else {
             queue.put(() => handle(env))
           }

@@ -145,6 +145,10 @@ object Lsp {
    *  we never need to know if it's a number or a string. */
   final case class IncomingEnvelope(method: String, idRaw: Array[Byte], paramsRaw: Array[Byte])
 
+  /** `$/cancelRequest` params: the raw JSON of the cancelled request's `id`, compared byte-wise
+   *  (as a string) with `IncomingEnvelope.idRaw`. */
+  final case class CancelParams(idRaw: Array[Byte])
+
   // ==========================================================================
   // Codecs -- one hand-written JsonValueCodec per type above, no macros.
   // ==========================================================================
@@ -1167,6 +1171,28 @@ object Lsp {
   }
 
   // -- Incoming envelope (method + raw id + raw params) --------------------
+
+  given cancelParamsCodec: JsonValueCodec[CancelParams] = new JsonValueCodec[CancelParams] {
+    def nullValue: CancelParams = null
+    def decodeValue(in: JsonReader, default: CancelParams): CancelParams =
+      if (in.isNextToken('{')) {
+        var idRaw: Array[Byte] = null
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "id" => idRaw = in.readRawValAsBytes()
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        CancelParams(idRaw)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: CancelParams, out: JsonWriter): Unit = ???
+  }
 
   given incomingEnvelopeCodec: JsonValueCodec[IncomingEnvelope] = new JsonValueCodec[IncomingEnvelope] {
     def nullValue: IncomingEnvelope = null
