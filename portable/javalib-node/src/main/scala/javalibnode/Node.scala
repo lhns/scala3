@@ -19,7 +19,6 @@ private[javalibnode] object FsNative extends js.Object:
   def renameSync(from: String, to: String): Unit = js.native
   def realpathSync(path: String): String = js.native
   def utimesSync(path: String, atime: Double, mtime: Double): Unit = js.native
-  def accessSync(path: String, mode: Int): Unit = js.native
   def openSync(path: String, flags: String): Int = js.native
   def writeSync(fd: Int, data: ArrayBufferView, offset: Int, length: Int): Int = js.native
   def closeSync(fd: Int): Unit = js.native
@@ -41,10 +40,6 @@ private[javalibnode] object PathNative extends js.Object:
 @js.native @JSImport("zlib", JSImport.Namespace)
 private[javalibnode] object ZlibNative extends js.Object:
   def inflateRawSync(data: ArrayBufferView): Uint8Array = js.native
-
-@js.native @JSImport("url", JSImport.Namespace)
-private[javalibnode] object UrlNative extends js.Object:
-  def fileURLToPath(url: String): String = js.native
 
 /** Scala-level view of the file system. Node errors (`code`: ENOENT, ...) become JDK exceptions. */
 object Fs:

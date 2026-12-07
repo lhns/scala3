@@ -48,7 +48,7 @@ object Paths:
 
 class FileSystemNotFoundException(msg: String) extends RuntimeException(msg)
 
-private[nio] final class NodePath(val root: String, val names: Array[String]) extends Path:
+private[java] final class NodePath(val root: String, val names: Array[String]) extends Path:
   import NodePath.*
 
   def getFileSystem(): FileSystem = FileSystems.getDefault()
@@ -124,7 +124,7 @@ private[nio] final class NodePath(val root: String, val names: Array[String]) ex
   override def hashCode(): Int = toString().hashCode
   override def toString(): String = root + names.mkString(Fs.sep)
 
-private[nio] object NodePath:
+private[java] object NodePath:
   /** Split into root and names; `/` is also a separator on Windows. */
   def parse(s: String): NodePath =
     val win = Fs.separatorChar == '\\'

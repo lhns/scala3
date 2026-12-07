@@ -11,7 +11,7 @@ trait Stream[T] extends BaseStream[T, Stream[T]]:
   def toArray[A <: AnyRef](generator: IntFunction[Array[A]]): Array[A]
   def forEach(action: Consumer[_ >: T]): Unit
 
-private[java] object Stream:
+private[java] object NodeStreams:
   def of[T](items: Seq[T]): Stream[T] = new Stream[T]:
     def iterator(): java.util.Iterator[T] =
       val it = items.iterator

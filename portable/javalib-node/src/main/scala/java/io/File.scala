@@ -54,7 +54,7 @@ class File private (private val path: String, unused: Unit) extends Comparable[F
   def createNewFile(): Boolean =
     if exists() then false else attempt(Fs.writeFile(path, Array.emptyByteArray, append = false))
 
-  def toPath(): Path = java.nio.file.Paths.get(path, Array.empty[String])
+  def toPath(): Path = java.nio.file.NodePath.parse(path)
   def toURI(): URI =
     val abs = getAbsolutePath().replace(File.separatorChar, '/')
     val withSlash = (if isDirectory() && !abs.endsWith("/") then abs + "/" else abs)
@@ -75,12 +75,6 @@ object File:
   val separator: String = Fs.sep
   val pathSeparatorChar: Char = Fs.pathSeparator.charAt(0)
   val pathSeparator: String = Fs.pathSeparator
-
-  def createTempFile(prefix: String, suffix: String): File =
-    val dir = Option(System.getProperty("java.io.tmpdir")).getOrElse(Fs.cwd)
-    val f = new File(dir, prefix + java.lang.Long.toString(System.nanoTime()) + (if suffix == null then ".tmp" else suffix))
-    f.createNewFile()
-    f
 
   /** Collapse duplicate separators, accept `/` on Windows, drop a trailing separator (but not a root). */
   private def normalize(p: String): String =

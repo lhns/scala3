@@ -3,7 +3,7 @@ package java.nio.file
 import java.io.*
 import java.nio.charset.Charset
 import java.nio.file.attribute.*
-import java.util.stream.Stream
+import java.util.stream.{NodeStreams, Stream}
 import javalibnode.Fs
 
 object Files:
@@ -72,15 +72,12 @@ object Files:
     finally r.close()
   def lines(path: Path): Stream[String] =
     import scala.jdk.CollectionConverters.*
-    Stream.of(readAllLines(path).asScala.toSeq)
+    NodeStreams.of(readAllLines(path).asScala.toSeq)
 
   def write(path: Path, bytes: Array[Byte], options: Array[OpenOption]): Path =
     val out = newOutputStream(path, options)
     try out.write(bytes) finally out.close()
     path
-  def writeString(path: Path, csq: CharSequence, options: Array[OpenOption]): Path =
-    write(path, csq.toString.getBytes("UTF-8"), options)
-
   def createDirectory(dir: Path, attrs: Array[FileAttribute[_]]): Path =
     if Fs.exists(s(dir)) then throw new FileAlreadyExistsException(s(dir))
     Fs.mkdir(s(dir)); dir
@@ -97,13 +94,13 @@ object Files:
 
   def list(dir: Path): Stream[Path] =
     if !Fs.isDirectory(s(dir)) then throw new NotDirectoryException(s(dir))
-    Stream.of(Fs.list(s(dir)).toSeq.map(dir.resolve(_: String)))
+    NodeStreams.of(Fs.list(s(dir)).toSeq.map(dir.resolve(_: String)))
   def walk(start: Path, options: Array[FileVisitOption]): Stream[Path] = walk(start, Int.MaxValue, options)
   def walk(start: Path, maxDepth: Int, options: Array[FileVisitOption]): Stream[Path] =
     def go(p: Path, depth: Int): Seq[Path] =
       if depth < maxDepth && Fs.isDirectory(s(p)) then p +: Fs.list(s(p)).toSeq.flatMap(n => go(p.resolve(n), depth + 1))
       else Seq(p)
     if !Fs.exists(s(start)) then throw new NoSuchFileException(s(start))
-    Stream.of(go(start, 0))
+    NodeStreams.of(go(start, 0))
 
 class NotDirectoryException(file: String) extends FileSystemException(file)
