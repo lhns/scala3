@@ -1890,8 +1890,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
       // specific name (`"Ident"`) actually known to collide between
       // `quotes.reflect.Ident` and unrelated user/library case classes
       // (see the curated "Ident" case's own doc above).
+      // `Exprs` too: its curated case only reads literals, and an element of another type
+      // (scalatest's `Error(...)`, read with its own `FromExpr[Error]`) needs the library's
+      // `Exprs.unapply`, which applies the macro's `FromExpr` to each element.
       val concreteUnapply: Option[Object => Option[List[Object]]] =
-        if curatedQualName.contains("Ident") then
+        if curatedQualName.contains("Ident") || curatedQualName.contains("Exprs") then
           (curatedUnapply, genericUserUnapply(fun)) match
             case (Some(curated), Some(generic)) => Some(v => curated(v).orElse(generic(v)))
             case (Some(curated), None) => Some(curated)
@@ -4574,7 +4577,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
   private lazy val classpathLoader = HostResourceCalls.ClasspathLoader(ctx.settings.classpath.value)
 
   private def hostResourceStatic(fn: Symbol, args: List[Object]): Option[Object] =
-    if fn.owner.is(JavaDefined) then HostResourceCalls.static(fn.owner.fullName.toString.stripSuffix("$"), fn.name.toString, args)
+    if fn.owner.is(JavaDefined) then
+      val owner = fn.owner.fullName.toString.stripSuffix("$")
+      if owner == "java.util.ResourceBundle" && fn.name.toString == "getBundle" then
+        args.headOption.collect { case baseName: String => HostResourceCalls.bundle(classpathLoader, baseName) }.flatten
+      else HostResourceCalls.static(owner, fn.name.toString, args)
     else None
 
   /** An interpreted instance of a javalib class whose `toString` has a real body. */
@@ -6009,6 +6016,25 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     else if owner.endsWith("Methods") then reflectMethods(owner, fn.name.toString, args)
     else None
 
+  /** `ValDef.let(owner, name, rhs[, flags])(body)` and `ValDef.let(owner, terms)(body)` (jsoniter-scala),
+   *  by the real `QuotesImpl`, `body` (an interpreted function) applied to the new reference(s).
+   */
+  private def valDefLet(args: List[Object]): Option[Object] =
+    val q = scala.quoted.runtime.impl.QuotesImpl().asInstanceOf[scala.quoted.runtime.impl.QuotesImpl]
+    import q.reflect.*
+    def apply(f: Object, ref: Object): Term = applyFn1(f, ref)(using emptyEnv).asInstanceOf[Term]
+    args match
+      case (owner: Symbol) :: (name: String) :: (rhs: Tree) :: flags :: f :: Nil =>
+        Some(ValDef.let(owner.asInstanceOf[q.reflect.Symbol], name, rhs.asInstanceOf[Term], flags.asInstanceOf[Flags])(r => apply(f, r)))
+      case (owner: Symbol) :: (name: String) :: (rhs: Tree) :: f :: Nil =>
+        Some(ValDef.let(owner.asInstanceOf[q.reflect.Symbol], name, rhs.asInstanceOf[Term])(r => apply(f, r)))
+      // `let(owner, rhs)(body)`, whose library body is `let(owner, "x", rhs)(body)`
+      case (owner: Symbol) :: (rhs: Tree) :: f :: Nil =>
+        Some(ValDef.let(owner.asInstanceOf[q.reflect.Symbol], "x", rhs.asInstanceOf[Term])(r => apply(f, r)))
+      case (owner: Symbol) :: terms :: f :: Nil =>
+        Some(ValDef.let(owner.asInstanceOf[q.reflect.Symbol], asObjectList(terms).asInstanceOf[List[Term]])(rs => apply(f, rs)))
+      case _ => None
+
   /** The `quotes.reflect` module methods (`Bind.copy`, `Symbol.newVal`, ...) with no case in
    *  `interpretQuotesApi` or `moduleConstructor`, answered by the real `QuotesImpl` like
    *  `reflectMethods` (same generator; `unapply`s are matched by `matchConcreteUnapply`).
@@ -6625,6 +6651,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
       case ("TypeDefModule", "apply", (sym: Symbol) :: Nil) => Some(pos0(tpd.TypeDef(sym.asType)))
       case ("TypeDefModule", "copy", (orig: Tree) :: (n: String) :: (rhs: Tree) :: Nil) => Some(tpd.cpy.TypeDef(orig)(n.toTypeName, rhs))
       case ("TypeBindModule", "copy", (orig: Tree) :: (n: String) :: (tpt: Tree) :: Nil) => Some(tpd.cpy.Bind(orig)(n.toTypeName, tpt))
+      case ("ValDefModule", "let", _) => valDefLet(args)
       case ("ThisModule", "apply", (cls: Symbol) :: Nil) => Some(pos0(tpd.This(cls.asClass)))
       case ("ThisModule", "copy", (orig: Tree) :: q :: Nil) =>
         Some(tpd.cpy.This(orig)(opt(q) match { case Some(n: String) => untpd.Ident(n.toTypeName); case _ => untpd.EmptyTypeIdent }))

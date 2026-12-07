@@ -59,6 +59,27 @@ object HostResourceCalls:
 
     override def toString: String = "ClasspathLoader"
 
+  /** `ResourceBundle.getBundle(name)`: the `name.properties` file of the classpath (scalactic's
+   *  `Position` macro reads a message from `org.scalactic.ScalacticBundle`). The default locale's
+   *  own variants are not looked for.
+   */
+  final class PropertiesBundle(val baseName: String, props: java.util.Properties):
+    def getString(key: String): String =
+      val v = props.getProperty(key)
+      if v == null then throw new java.util.MissingResourceException(s"Can't find resource for bundle $baseName, key $key", baseName, key)
+      v
+    def containsKey(key: String): Boolean = props.containsKey(key)
+
+  def bundle(l: ClasspathLoader, baseName: String): Option[Object] =
+    l.find(baseName.replace('.', '/') + ".properties").headOption.map { url =>
+      val in = url.openStream()
+      try
+        val props = new java.util.Properties
+        props.load(in)
+        PropertiesBundle(baseName, props)
+      finally in.close()
+    }
+
   /** `file:` URI of `f` without the trailing `/` `File#toURI` adds to a directory. */
   private def dirLessUri(f: File): String =
     f.getAbsoluteFile.toURI.toString.stripSuffix("/")
@@ -156,6 +177,8 @@ object HostResourceCalls:
   /** Instance methods of the host values above. */
   def instance(receiver: Object, name: String, args: List[Object]): Option[Object] =
     (receiver, name, args) match
+      case (b: PropertiesBundle, "getString" | "getObject", (key: String) :: Nil) => Some(b.getString(key))
+      case (b: PropertiesBundle, "containsKey", (key: String) :: Nil) => Some(box(b.containsKey(key)))
       case (u: ResourceUrl, _, Nil) =>
         name match
           case "toURI" => Some(u.toURI)
