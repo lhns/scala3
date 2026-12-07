@@ -70,7 +70,7 @@ class CompletionProvider(
      *  happening.
      */
 
-    val driver = if wasCursorApplied then cachingDriver.freshDriver() else cachingDriver
+    val driver = if wasCursorApplied then cachingDriver.cursorDriver() else cachingDriver
     driver.run(uri, sourceFile)
 
     given ctx: Context = driver.currentCtx
