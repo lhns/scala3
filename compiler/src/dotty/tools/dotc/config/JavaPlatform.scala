@@ -10,7 +10,7 @@ import Flags.*
 import interactive.LogicalPackage
 import transform.ExplicitOuter
 
-import scala.util.Properties.isJavaAtLeast
+import dotty.tools.dotc.util.HostCompat.isJavaAtLeast
 
 class JavaPlatform(precomputedSourcePackages: Option[LogicalPackage] = None) extends Platform {
 

@@ -283,7 +283,7 @@ extends ImplicitRunInfo, ConstraintRunInfo, cc.CaptureRunInfo {
   private def initializeAsyncTasty()(using Context): () => Unit =
     // should we provide a custom ExecutionContext?
     // currently it is just used to call the `apiPhaseCompleted` and `dependencyPhaseCompleted` callbacks in Zinc
-    import scala.concurrent.ExecutionContext.Implicits.global
+    given scala.concurrent.ExecutionContext = dotty.tools.dotc.util.HostCompat.executionContext
     val async = AsyncTastyHolder.init
     _asyncTasty = Some(async)
     () => async.cancel()

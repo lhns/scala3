@@ -3,7 +3,6 @@ package transform
 
 
 import java.io.{PrintWriter, StringWriter}
-import java.util.concurrent.{Callable, ExecutionException, ExecutorService, Executors}
 import java.lang.reflect.{InvocationTargetException, Method => JLRMethod}
 
 import dotty.tools.dotc.ast.tpd
@@ -22,7 +21,7 @@ import dotty.tools.dotc.core.Constants.Constant
 
 import dotty.tools.dotc.quoted.Interpreter
 
-import dotty.tools.dotc.util.SrcPos
+import dotty.tools.dotc.util.{HostCompat, SrcPos}
 
 import scala.reflect.ClassTag
 
@@ -43,34 +42,12 @@ object Splicer {
    *
    *  See: `Staging`
    */
-  /** Runs `body` on a dedicated thread with a very large stack and waits for it.
-   *
-   *  The tree-walking macro interpreter recurses natively (every interpreted
-   *  call costs several large native frames), and a real derivation such as
-   *  chimney's nests hundreds of interpreted calls: the compiler's own
-   *  (default, 8MB) main-thread stack overflows long before the macro
-   *  finishes. The stack is only reserved, not committed, so this costs
-   *  nothing for small macros.
-   *
-   *  A single thread serves every expansion: a thread per expansion exhausts
-   *  the runtime's thread resources on macro heavy code (upickle, http4s).
-   */
-  private lazy val macroThread: ExecutorService =
-    Executors.newSingleThreadExecutor { task =>
-      val thread = new Thread(null, task, "scalino-macro", 512L * 1024 * 1024)
-      thread.setDaemon(true)
-      thread
-    }
-
   /** Interpreter for running a macro annotation: the same one used for splices (quotes, `Type.of`, ...). */
   private[dotc] def macroAnnotationInterpreter(pos: SrcPos, classLoader: ClassLoader)(using Context): Interpreter =
     new SpliceInterpreter(pos, classLoader)
 
-  private[dotc] def onBigStack[T](body: => T): T =
-    if Thread.currentThread().getName == "scalino-macro" then body
-    else
-      try macroThread.submit(new Callable[T] { def call(): T = body }).get()
-      catch case e: ExecutionException => throw e.getCause
+  /** The macro interpreter recurses natively: run it on a big stack (see `HostCompat`). */
+  private[dotc] def onBigStack[T](body: => T): T = HostCompat.runWithBigStack(body)
 
   def splice(tree: Tree, splicePos: SrcPos, spliceExpansionPos: SrcPos, classLoader: ClassLoader)(using Context): Tree = tree match {
     case Quote(quotedTree, Nil) => quotedTree
@@ -80,9 +57,7 @@ object Splicer {
       try onBigStack {
         val sliceContext = SpliceScope.contextWithNewSpliceScope(splicePos.sourcePos).withOwner(macroOwner)
         inContext(sliceContext) {
-          val oldContextClassLoader = Thread.currentThread().getContextClassLoader
-          Thread.currentThread().setContextClassLoader(classLoader)
-          try {
+          HostCompat.withContextClassLoader(classLoader) {
             val interpreter = new SpliceInterpreter(splicePos, classLoader)
 
             // Some parts of the macro are evaluated during the unpickling performed in quotedExprToTree
@@ -112,8 +87,6 @@ object Splicer {
             }.transform(rawInterpretedTree)
 
             checkEscapedVariables(interpretedTree, macroOwner)
-          } finally {
-            Thread.currentThread().setContextClassLoader(oldContextClassLoader)
           }
         }.changeOwner(macroOwner, ctx.owner)
       }

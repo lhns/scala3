@@ -56,7 +56,7 @@ object HostValueCalls:
       case ("compareTo", (o: String) :: Nil) => Some(box(s.compareTo(o)))
       case ("compareToIgnoreCase", (o: String) :: Nil) => Some(box(s.compareToIgnoreCase(o)))
       case ("equalsIgnoreCase", o :: Nil) => Some(box(o match { case o: String => s.equalsIgnoreCase(o); case _ => false }))
-      case ("contentEquals", o :: Nil) => Some(box(s.contentEquals(cs(o))))
+      case ("contentEquals", o :: Nil) => Some(box(s == cs(o).toString))
       case ("contains", o :: Nil) => Some(box(s.contains(cs(o))))
       case ("startsWith", (p: String) :: Nil) => Some(box(s.startsWith(p)))
       case ("startsWith", (p: String) :: i :: Nil) => Some(box(s.startsWith(p, int(i))))
@@ -99,9 +99,7 @@ object HostValueCalls:
       case ("getBytes", Nil) => Some(s.getBytes)
       case ("getBytes", (c: Charset) :: Nil) => Some(s.getBytes(c))
       case ("getBytes", (c: String) :: Nil) => Some(s.getBytes(c))
-      case ("chars", Nil) => Some(s.chars)
-      case ("codePoints", Nil) => Some(s.codePoints)
-      case ("lines", Nil) => Some(s.lines)
+      case ("chars" | "codePoints" | "lines", Nil) => dotty.tools.dotc.util.HostCompat.stringStream(s, name)
       case _ => None
 
   /** The interpreter represents every `Array[T]` as an `Array[Object]` of boxes
@@ -135,6 +133,19 @@ object HostValueCalls:
     case n: Number => n
     case c: Character => Integer.valueOf(c.charValue.toInt)
   private def dbl(o: Object): Double = num(o).doubleValue
+
+  /** `Math.IEEEremainder` (not in Scala.js's javalib): `x - y * n` with `n` the integer nearest `x / y`, ties to even. */
+  private def ieeeRemainder(x: Double, y: Double): Double =
+    if x.isNaN || y.isNaN || x.isInfinite || y == 0.0 then Double.NaN
+    else if y.isInfinite then x
+    else
+      val ay = scala.math.abs(y)
+      val r = x % ay // exact, sign of x
+      val twice = 2 * scala.math.abs(r)
+      val res =
+        if twice > ay || (twice == ay && ((x - r) / ay) % 2.0 != 0.0) then (if r > 0 then r - ay else r + ay)
+        else r
+      if res == 0.0 then scala.math.copySign(0.0, x) else res
   private def flt(o: Object): Float = num(o).floatValue
   private def lng(o: Object): Long = num(o).longValue
 
@@ -178,7 +189,7 @@ object HostValueCalls:
       case ("pow", _, a :: b :: Nil) => Some(d(Math.pow(dbl(a), dbl(b))))
       case ("atan2", _, a :: b :: Nil) => Some(d(Math.atan2(dbl(a), dbl(b))))
       case ("hypot", _, a :: b :: Nil) => Some(d(Math.hypot(dbl(a), dbl(b))))
-      case ("IEEEremainder", _, a :: b :: Nil) => Some(d(Math.IEEEremainder(dbl(a), dbl(b))))
+      case ("IEEEremainder", _, a :: b :: Nil) => Some(d(ieeeRemainder(dbl(a), dbl(b))))
       case ("copySign", List("Double", _), a :: b :: Nil) => Some(d(Math.copySign(dbl(a), dbl(b))))
       case (n, List("Double"), a :: Nil) =>
         val x = dbl(a)
