@@ -33,7 +33,11 @@ object Lsp {
 
   // -- Incoming (client -> server) request/notification params ------------
 
-  final case class InitializeParams(rootUri: String)
+  /** `initializationOptions` and `capabilities` are flattened to
+   *  `dotted.path -> Boolean` (see `readBooleanPaths`): the server only ever
+   *  consults boolean feature toggles and capability flags in them. */
+  final case class InitializeParams(rootUri: String, initializationOptions: Map[String, Boolean], capabilities: Map[String, Boolean])
+  final case class DidChangeConfigurationParams(settings: Map[String, Boolean])
   final case class DidOpenTextDocumentParams(textDocument: TextDocumentItem)
   final case class TextDocumentContentChangeEvent(range: Option[Range], text: String)
   final case class DidChangeTextDocumentParams(textDocument: TextDocumentIdentifier, contentChanges: List[TextDocumentContentChangeEvent])
@@ -148,6 +152,38 @@ object Lsp {
    *  (capabilities, clientInfo, workspaceFolders, ...) is safely ignored
    *  without ever being parsed into a type at all. */
   private def skipVal(in: JsonReader): Unit = in.skip()
+
+  /** Reads the next JSON value, flattening every boolean leaf into
+   *  `dotted.path -> value` (nested object keys joined with `.`; a client
+   *  that already sends dotted keys like `"inlayHints.inferredTypes.enable"`
+   *  produces the same path as one that nests them). Non-boolean leaves and
+   *  arrays are skipped. */
+  private def readBooleanPaths(in: JsonReader): Map[String, Boolean] = {
+    val out = Map.newBuilder[String, Boolean]
+    def walk(prefix: String): Unit = {
+      val t = in.nextToken()
+      if (t == '{') {
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            val key = in.readKeyAsString()
+            walk(if (prefix.isEmpty) key else prefix + "." + key)
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+      } else if (t == 't' || t == 'f') {
+        in.rollbackToken()
+        out += prefix -> in.readBoolean()
+      } else {
+        in.rollbackToken()
+        in.skip()
+      }
+    }
+    walk("")
+    out.result()
+  }
 
   given positionCodec: JsonValueCodec[Position] = new JsonValueCodec[Position] {
     def nullValue: Position = null
@@ -331,6 +367,8 @@ object Lsp {
     def decodeValue(in: JsonReader, default: InitializeParams): InitializeParams =
       if (in.isNextToken('{')) {
         var rootUri: String = null
+        var initializationOptions: Map[String, Boolean] = Map.empty
+        var capabilities: Map[String, Boolean] = Map.empty
         if (!in.isNextToken('}')) {
           in.rollbackToken()
           var continue = true
@@ -339,15 +377,39 @@ object Lsp {
               // jsoniter rejects JSON null when the default is null; clients
               // (e.g. neovim without a root dir) send `"rootUri": null`.
               case "rootUri" => rootUri = Option(in.readString("")).filter(_.nonEmpty).orNull
+              case "initializationOptions" => initializationOptions = readBooleanPaths(in)
+              case "capabilities" => capabilities = readBooleanPaths(in)
               case _ => skipVal(in)
             }
             continue = in.isNextToken(',')
           }
           if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
         }
-        InitializeParams(rootUri)
+        InitializeParams(rootUri, initializationOptions, capabilities)
       } else in.readNullOrTokenError(default, '{')
     def encodeValue(x: InitializeParams, out: JsonWriter): Unit = ???
+  }
+
+  given didChangeConfigurationParamsCodec: JsonValueCodec[DidChangeConfigurationParams] = new JsonValueCodec[DidChangeConfigurationParams] {
+    def nullValue: DidChangeConfigurationParams = null
+    def decodeValue(in: JsonReader, default: DidChangeConfigurationParams): DidChangeConfigurationParams =
+      if (in.isNextToken('{')) {
+        var settings: Map[String, Boolean] = Map.empty
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "settings" => settings = readBooleanPaths(in)
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        DidChangeConfigurationParams(settings)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: DidChangeConfigurationParams, out: JsonWriter): Unit = ???
   }
 
   given didOpenTextDocumentParamsCodec: JsonValueCodec[DidOpenTextDocumentParams] = new JsonValueCodec[DidOpenTextDocumentParams] {
