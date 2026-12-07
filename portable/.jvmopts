@@ -1,0 +1,3 @@
+-Xss64m
+-Xmx6g
+-Dorg.scalajs.linker.maxlinkingerrors=1000000

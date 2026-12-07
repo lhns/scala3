@@ -1,0 +1,133 @@
+import sbtcrossproject.CrossPlugin.autoImport.*
+import org.scalajs.linker.interface.{CheckedBehavior, ModuleKind}
+
+// Sub-build, independent of scala3's main build: dotc (+ Scala Native's nscplugin, Scala.js IR)
+// from the repo's own sources, cross-compiled to JVM / Scala.js / Scala Native.
+// Source selection mirrors scalino's build/selfhost/gen-file-list.sh.
+
+ThisBuild / scalaVersion := "3.10.0"
+ThisBuild / organization := "org.scala-lang.portable"
+ThisBuild / version := "3.10.0-portable"
+
+val repoRoot = file("..").getCanonicalFile
+val vendorDir = file(".").getCanonicalFile
+val miniPhaseTable = file("target/generated/MiniPhaseOverrides.scala").getAbsoluteFile
+
+// The exclusions of scalino gen-file-list.sh, applied to compiler/src.
+def keepSource(f: File): Boolean = {
+  val p = f.getPath.replace(java.io.File.separatorChar, '/')
+  val n = f.getName
+  n.endsWith(".scala") &&
+  !Seq(
+    "/dotty/tools/backend/jvm/", "/dotty/tools/debug/", "/dotty/tools/dotc/decompiler/",
+    "/dotty/tools/dotc/semanticdb/", "/dotty/tools/scripting/"
+  ).exists(p.contains) &&
+  !Set(
+    "MainGenericCompiler.scala", "ClasspathFromClassloader.scala", "ExtractAPI.scala",
+    "ShowAPI.scala", "APIUtils.scala", "ThunkHolder.scala", "ProfiledThreadPool.scala"
+  ).contains(n)
+}
+
+val genMiniPhaseOverrides = taskKey[File]("Generate the MiniPhase override table from compilerJVM's classes")
+
+lazy val tools = project.in(file("tools"))
+  .settings(
+    crossPaths := false,
+    autoScalaLibrary := false,
+    Compile / unmanagedSourceDirectories := Seq(baseDirectory.value),
+    Compile / unmanagedSources / includeFilter := "*.java"
+  )
+
+lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
+  .crossType(CrossType.Full)
+  .in(file("compiler"))
+  .settings(
+    Compile / unmanagedSourceDirectories ++= Seq(
+      repoRoot / "compiler/src",
+      repoRoot / "tasty/src",
+      repoRoot / "interfaces/src",
+      vendorDir / "vendor/scalajs-ir",
+      vendorDir / "vendor/scala-native/nscplugin/src/main/scala-3",
+      // the CompilerCompat dir covering SCALA_VERSION (gen-file-list.sh picks it by version range)
+      vendorDir / "vendor/scala-native/nscplugin/src/main/scala-between_3.10.0_3.10.0",
+      vendorDir / "vendor/scala-native/nir/src/main/scala",
+      vendorDir / "vendor/scala-native/util/src/main/scala"
+    ),
+    Compile / unmanagedSources / includeFilter := "*.scala",
+    Compile / unmanagedSources := (Compile / unmanagedSources).value.filter(keepSource),
+    // compiler/src is written for -Yexplicit-nulls; nscplugin, nir and the patches are not.
+    // (scalino also passes -Yretain-trees for its NIR build; not needed to compile.)
+    scalacOptions ++= Seq(
+      "-Yexplicit-nulls", "-language:unsafeNulls", "-language:implicitConversions",
+      "-Wconf:any:silent"
+    ),
+    libraryDependencies ++= Seq(
+      // the REPL prints values with pprint (scalino patch 0052)
+      "com.lihaoyi" %%% "pprint" % "0.9.6",
+      "com.lihaoyi" %%% "fansi" % "0.5.1",
+      "com.lihaoyi" %%% "sourcecode" % "0.4.3-M5"
+    )
+  )
+  .jvmSettings(
+    Compile / mainClass := Some("dotty.tools.dotc.Main"),
+    // Bootstrap: the first compile uses an empty table (like scalino's 02a); run
+    // `genMiniPhaseOverrides`, then compile again for the real one.
+    Compile / sourceGenerators += Def.task {
+      val out = (Compile / sourceManaged).value / "MiniPhaseOverrides.scala"
+      if (miniPhaseTable.exists) IO.copyFile(miniPhaseTable, out)
+      else IO.write(out,
+        """package dotty.tools.dotc.transform
+          |object MiniPhaseOverrides {
+          |  val declaredMethodNames: Map[String, Set[String]] = Map.empty
+          |}
+          |""".stripMargin)
+      Seq(out)
+    }.taskValue
+  )
+  .jsSettings(
+    scalaJSUseMainModuleInitializer := true,
+    Compile / mainClass := Some("dotty.tools.portable.PortableDotcMain"),
+    scalaJSLinkerConfig ~= {
+      _.withModuleKind(ModuleKind.CommonJSModule)
+        .withSemantics(_.withAsInstanceOfs(CheckedBehavior.Compliant)
+          .withArrayIndexOutOfBounds(CheckedBehavior.Compliant)
+          .withArrayStores(CheckedBehavior.Compliant)
+          .withNegativeArraySizes(CheckedBehavior.Compliant)
+          .withNullPointers(CheckedBehavior.Compliant)
+          .withStringIndexOutOfBounds(CheckedBehavior.Compliant))
+    },
+    Compile / sourceGenerators += Def.task { Seq(genMiniPhaseOverrides.value) }.taskValue
+  )
+  .nativeSettings(
+    Compile / mainClass := Some("dotty.tools.dotc.Main"),
+    Compile / sourceGenerators += Def.task { Seq(genMiniPhaseOverrides.value) }.taskValue
+  )
+
+lazy val compilerJVM = compiler.jvm
+lazy val compilerJS = compiler.js
+lazy val compilerNative = compiler.native
+
+Global / genMiniPhaseOverrides := {
+  val log = streams.value.log
+  (compilerJVM / Compile / compile).value
+  val classes = (compilerJVM / Compile / classDirectory).value
+  val deps = (compilerJVM / Compile / dependencyClasspath).value.files
+  val toolClasses = {
+    (tools / Compile / compile).value
+    (tools / Compile / classDirectory).value
+  }
+  val out = miniPhaseTable
+  val tmp = streams.value.cacheDirectory / "MiniPhaseOverrides.scala"
+  val cp = deps.map(_.getAbsolutePath).mkString(java.io.File.pathSeparator)
+  val rc = Fork.java(
+    ForkOptions(),
+    Seq("-cp", toolClasses.getAbsolutePath, "GenMiniPhaseOverrides",
+      classes.getAbsolutePath, cp, tmp.getAbsolutePath))
+  if (rc != 0) sys.error(s"GenMiniPhaseOverrides failed ($rc)")
+  // Rewrite only on change, so that recompiling compilerJVM against the table does not loop.
+  if (!out.exists || IO.read(out) != IO.read(tmp)) {
+    IO.copyFile(tmp, out)
+    log.info(s"wrote $out")
+  }
+  out
+}
