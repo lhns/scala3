@@ -23,10 +23,19 @@ def keepSource(f: File): Boolean = {
     "/dotty/tools/dotc/semanticdb/", "/dotty/tools/scripting/"
   ).exists(p.contains) &&
   !Set(
+    "Properties.scala", // replaced by the generated copy, see compilerProperties below
     "MainGenericCompiler.scala", "ClasspathFromClassloader.scala", "ExtractAPI.scala",
     "ShowAPI.scala", "APIUtils.scala", "ThunkHolder.scala", "ProfiledThreadPool.scala"
   ).contains(n)
 }
+
+// The contents of dotc's compiler.properties (same keys as the published scala3-compiler jar).
+val compilerProperties = Seq(
+  "version.number" -> "3.10.0",
+  "maven.version.number" -> "3.10.0",
+  "git.hash" -> "portable",
+  "copyright.string" -> "Copyright 2002-2026, LAMP/EPFL"
+)
 
 val genMiniPhaseOverrides = taskKey[File]("Generate the MiniPhase override table from compilerJVM's classes")
 
@@ -55,6 +64,24 @@ lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     ),
     Compile / unmanagedSources / includeFilter := "*.scala",
     Compile / unmanagedSources := (Compile / unmanagedSources).value.filter(keepSource),
+    // dotc reads its version from a `compiler.properties` classpath resource, which Scala.js lacks and
+    // Scala Native would need --embed-resources for. Instead, generate dotty.tools.dotc.config.Properties
+    // from the repo's own source with the resource lookup replaced by these constants.
+    Compile / sourceGenerators += Def.task {
+      val src = repoRoot / "compiler/src/dotty/tools/dotc/config/Properties.scala"
+      val load =
+        """    val stream = pickJarBasedOn.getResourceAsStream(propFilename)
+          |    if (stream ne null)
+          |      quietlyDispose(props.load(stream), stream.close)
+          |""".stripMargin
+      val consts = compilerProperties.map { case (k, v) => s"""    props.setProperty("$k", "$v")""" }
+        .mkString("", "\n", "\n")
+      val text = IO.read(src).replace("\r\n", "\n")
+      require(text.contains(load), s"$src changed: cannot replace the compiler.properties lookup")
+      val out = (Compile / sourceManaged).value / "dotty/tools/dotc/config/Properties.scala"
+      IO.write(out, text.replace(load, consts))
+      Seq(out)
+    }.taskValue,
     // compiler/src is written for -Yexplicit-nulls; nscplugin, nir and the patches are not.
     // (scalino also passes -Yretain-trees for its NIR build; not needed to compile.)
     scalacOptions ++= Seq(

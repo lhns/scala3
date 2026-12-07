@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Downloads (idempotently) the published jars the smoke test needs from Maven Central into
+# portable/target/jars, and writes classpath lists (one jar path per line) there:
+#   ref-compiler.cp   published scala3-compiler 3.10.0 and its runtime dependencies
+#   nscplugin.cp      Scala Native compiler plugin 0.5.13 for Scala 3.10.0 (the reference's -Xplugin)
+#   native-user.cp    Scala Native 3.10.0+0.5.13 runtime libs (user classpath for the native target)
+#   js-user.cp        Scala.js 1.22.0 library jars (user classpath for -scalajs)
+#   java.base.jar     the JDK's java.base classes (for -javabootclasspath), extracted with jimage
+#                     from JAVA_BASE_HOME (default: JAVA_HOME, else the `java` on PATH)
+# Usage: fetch-jars.sh        (needs bash, curl)
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+JARS="$HERE/../target/jars"
+mkdir -p "$JARS"
+M=https://repo1.maven.org/maven2
+
+get() { # <group path> <artifact> <version>: print the jar's path, downloading it if needed
+  local f="$JARS/$2-$3.jar"
+  if [[ ! -s "$f" ]]; then
+    echo "fetch $2-$3.jar" >&2
+    curl -fsSL --retry 3 -o "$f.tmp" "$M/$1/$2/$3/$2-$3.jar" && mv "$f.tmp" "$f"
+  fi
+  echo "$f"
+}
+
+S=3.10.0; SN=0.5.13; SNL="$S+$SN"; SJS=1.22.0; ASM=9.10.1
+
+{
+  get org/scala-lang scala3-compiler_3 $S
+  get org/scala-lang scala3-interfaces $S
+  get org/scala-lang tasty-core_3 $S
+  get org/scala-lang scala3-library_3 $S
+  get org/scala-lang scala-library $S
+  get org/scala-lang scala3-directives-parser_3 $S
+  for a in asm asm-tree asm-analysis asm-commons asm-util; do get org/ow2/asm $a $ASM; done
+  get org/scala-sbt compiler-interface 1.12.0
+  get org/scala-sbt util-interface 1.11.5
+} > "$JARS/ref-compiler.cp"
+
+get org/scala-native "nscplugin_$S" $SN > "$JARS/nscplugin.cp"
+
+{
+  get org/scala-native scala3lib_native0.5_3 "$SNL"
+  get org/scala-native scalalib_native0.5_3 "$SNL"
+  for a in nativelib javalib auxlib clib posixlib windowslib; do get org/scala-native ${a}_native0.5_3 $SN; done
+  get org/scala-lang scala-library $S  # the platform libs ship no .tasty; typing needs the stdlib's
+} > "$JARS/native-user.cp"
+
+{
+  get org/scala-lang scala3-library_sjs1_3 $S
+  get org/scala-js scalajs-scalalib_2.13 $S
+  get org/scala-js scalajs-library_2.13 $SJS
+  get org/scala-js scalajs-javalib $SJS
+  get org/scala-lang scala-library $S  # the platform libs ship no .tasty; typing needs the stdlib's
+} > "$JARS/js-user.cp"
+
+if [[ ! -s "$JARS/java.base.jar" ]]; then
+  jh="${JAVA_BASE_HOME:-${JAVA_HOME:-}}"
+  if [[ -z "$jh" ]]; then jh="$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.home = //p')"; fi
+  tmp="$JARS/jrt-extract"; rm -rf "$tmp"
+  "$jh/bin/jimage" extract --include "regex:/java\.base/.*" --dir="$tmp" "$jh/lib/modules"
+  (cd "$tmp/java.base" && "$jh/bin/jar" cf "$JARS/java.base.jar.tmp" .) && mv "$JARS/java.base.jar.tmp" "$JARS/java.base.jar"
+  rm -rf "$tmp"
+fi
+echo "jars ready in $JARS" >&2
