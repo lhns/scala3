@@ -29,5 +29,5 @@ object MacroClassLoader {
   // reflection-free, tree-based macro execution (see docs/findings.md, "Macro execution") -- so
   // a real, already-existing classloader reference works just as well as constructing a new
   // classpath-derived one.
-  private def makeMacroClassLoader(using Context): ClassLoader = dotty.tools.dotc.util.HostCompat.classLoaderOf(getClass).nn
+  private def makeMacroClassLoader(using Context): ClassLoader = dotty.tools.dotc.util.HostCompat.classLoaderOf(getClass)
 }

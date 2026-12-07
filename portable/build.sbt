@@ -101,11 +101,15 @@ lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     Compile / sourceGenerators += Def.task {
       val out = (Compile / sourceManaged).value / "JsBuildInfo.scala"
       val libVersion = scalaVersion.value
+      // Scala.js cannot load resources: the build embeds compiler.properties, which the compiler reads as one.
+      val props = IO.read(baseDirectory.value / "../shared/src/main/resources/compiler.properties")
+        .replace("\r", "").replace("\n", "\\n")
       IO.write(out,
         s"""package dotty.tools.dotc.util
            |object JsBuildInfo {
            |  /** `scala.util.Properties.versionNumberString` of the standard library (from 3.8 on it is versioned like Scala 3). */
            |  val scalaLibraryVersion: String = "$libVersion"
+           |  val compilerProperties: String = "$props"
            |}
            |""".stripMargin)
       Seq(out)
@@ -126,7 +130,12 @@ lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
           .withNullPointers(CheckedBehavior.Compliant)
           .withStringIndexOutOfBounds(CheckedBehavior.Compliant))
     },
-    Compile / sourceGenerators += Def.task { Seq(genMiniPhaseOverrides.value) }.taskValue
+    // Reuse an existing table instead of rebuilding compilerJVM on every JS change; delete
+    // target/generated/MiniPhaseOverrides.scala (or run genMiniPhaseOverrides) after adding a MiniPhase.
+    Compile / sourceGenerators += Def.taskDyn {
+      if (miniPhaseTable.exists) Def.task(Seq(miniPhaseTable))
+      else Def.task(Seq(genMiniPhaseOverrides.value))
+    }.taskValue
   )
   .nativeSettings(
     Compile / mainClass := Some("dotty.tools.dotc.Main"),

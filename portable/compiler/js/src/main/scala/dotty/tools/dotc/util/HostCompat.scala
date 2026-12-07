@@ -33,9 +33,12 @@ object HostCompat:
     js.Dynamic.global.process.exit(code)
     throw new IllegalStateException("unreachable")
 
-  def classLoaderOf(cls: Class[?]): ClassLoader | Null = null
+  def classLoaderOf(cls: Class[?]): ClassLoader = null.asInstanceOf[ClassLoader]
 
-  def resourceAsStream(cls: Class[?], name: String): InputStream | Null = null
+  /** There are no resources on JS; the one the compiler reads (`compiler.properties`) is embedded by the build. */
+  def resourceAsStream(cls: Class[?], name: String): InputStream | Null =
+    if name == "/compiler.properties" then new java.io.ByteArrayInputStream(JsBuildInfo.compilerProperties.getBytes("UTF-8"))
+    else null
 
   def classForName(name: String): Class[?] = throw new ClassNotFoundException(name)
 

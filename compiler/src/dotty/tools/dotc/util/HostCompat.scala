@@ -54,8 +54,8 @@ object HostCompat:
     System.exit(code)
     throw new IllegalStateException("unreachable")
 
-  /** The class loader of `cls`; only handed on, never asked to load anything. */
-  def classLoaderOf(cls: Class[?]): ClassLoader | Null = cls.getClassLoader
+  /** The class loader of `cls` (null for none); only handed on, never asked to load anything. */
+  def classLoaderOf(cls: Class[?]): ClassLoader = cls.getClassLoader.asInstanceOf[ClassLoader]
 
   def resourceAsStream(cls: Class[?], name: String): InputStream | Null = cls.getResourceAsStream(name)
 
