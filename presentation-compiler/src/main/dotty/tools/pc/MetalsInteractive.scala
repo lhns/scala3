@@ -107,6 +107,58 @@ object MetalsInteractive:
     enclosingSymbolsWithExpressionType(path, pos, indexed, skipCheckOnName)
       .map(_._1.sourceSymbol)
 
+  /** `d`'s access boundary when `pos` is on its name inside `private[...]`/`protected[...]`. */
+  private def accessQualifierAt(d: MemberDef, pos: SourcePosition)(using Context): Symbol =
+    val q = if d.symbol.exists then d.symbol.privateWithin else NoSymbol
+    if !q.exists || !d.span.exists || !d.span.contains(pos.span) then NoSymbol
+    else
+      val text = pos.source.content()
+      var start = pos.span.start min text.length
+      var end = start
+      while start > 0 && Character.isUnicodeIdentifierPart(text(start - 1)) do start -= 1
+      while end < text.length && Character.isUnicodeIdentifierPart(text(end)) do end += 1
+      var before = start - 1
+      while before >= 0 && text(before).isWhitespace do before -= 1
+      val word = String(text, start, end - start)
+      val target = if q.is(ModuleClass) then q.sourceModule else q
+      if before >= 0 && text(before) == '[' && word == target.name.decode.toString then target else NoSymbol
+
+  /** The enum case whose name is at `pos` when `path` stops at the enum's template (possibly
+   *  through the synthetic import of the companion's members, which spans the cases), else
+   *  NoSymbol. */
+  private[pc] def enumCaseOnPath(path: List[Tree], pos: SourcePosition)(using Context): Symbol =
+    path.dropWhile(t => t.isInstanceOf[Import] && t.span.isSynthetic) match
+      case (_: Template) :: (td: TypeDef) :: _ => enumCaseAtName(td.symbol, pos)
+      case _ => NoSymbol
+
+  /** The case of enum class `enumCls` whose name is at `pos`, else NoSymbol. */
+  private[pc] def enumCaseAtName(enumCls: Symbol, pos: SourcePosition)(using Context): Symbol =
+    if !enumCls.is(Enum) || !enumCls.isClass then NoSymbol
+    else
+      val module = enumCls.companionModule
+      if !module.exists then NoSymbol
+      else
+        module.moduleClass.info.decls.toList.find { sym =>
+          sym.is(Enum) && sym.is(Case) && sym.span.exists && sym.source == pos.source && {
+            val start = sym.span.point
+            start <= pos.span.start && pos.span.start <= start + sym.name.decode.toString.length
+          }
+        }.getOrElse(NoSymbol)
+
+  /** The class whose name is at `pos` when `path` runs through synthetic trees into a synthetic
+   *  companion object (see the first case of `enclosingSymbolsWithExpressionType`), else NoSymbol. */
+  private def classOnSyntheticCompanionPath(path: List[Tree], pos: SourcePosition)(using Context): Symbol =
+    val (synthetic, rest) = path.span(t => t.span.isSynthetic)
+    rest match
+      case (td: TypeDef) :: _ if td.symbol.is(ModuleClass) && td.symbol.is(Synthetic) =>
+        val cls = td.symbol.companionClass
+        if cls.exists && cls.span.exists && cls.source == pos.source then
+          val start = cls.span.point
+          val end = start + cls.name.decode.toString.length
+          if start <= pos.span.start && pos.span.start <= end then cls else NoSymbol
+        else NoSymbol
+      case _ => NoSymbol
+
   /** Returns the list of tuple enclosing symbol and the symbol's expression
    *  type if possible.
    */
@@ -119,6 +171,25 @@ object MetalsInteractive:
   ): List[(Symbol, Type, Option[String])] =
     import indexed.ctx
     path match
+      // The name of a case class without an explicit companion: `pathTo` lands in the synthetic
+      // companion (`object C` with its `apply`/`unapply`), whose tree span is not synthetic and
+      // equals the class's, instead of the class itself.
+      case _ :: _ if classOnSyntheticCompanionPath(path, pos).exists =>
+        val cls = classOnSyntheticCompanionPath(path, pos)
+        List((cls, cls.info, None))
+
+      // The qualifier of `private[q]` / `protected[q]`.
+      case (d: MemberDef) :: _ if accessQualifierAt(d, pos).exists =>
+        val sym = accessQualifierAt(d, pos)
+        List((sym, sym.info, None))
+
+      // The name of an enum case of an enum with an explicit companion object: desugaring moves the
+      // cases into that object, whose tree doesn't span them, so `pathTo` stops at the enum.
+      case _ :: _ if enumCaseOnPath(path, pos).exists =>
+        val sym = enumCaseOnPath(path, pos)
+        // a singleton case's info is its own singleton type; show the enum type, as for `E.Case`
+        List((sym, sym.info.widen, None))
+
       // For a named arg, find the target `DefDef` and jump to the param
       case NamedArg(name, _) :: Apply(fn, _) :: _ =>
         val funSym = fn.symbol

@@ -142,6 +142,15 @@ trait PcSymbolSearch:
           if (df.name == nme.apply || df.name == nme.unapply) && df.nameSpan.isZeroExtent =>
         Some(symbolAlternatives(self.tpt.symbol), self.sourcePos)
 
+      /* the name of an enum case of an enum with an explicit companion object: the case trees
+       * were moved into that object, whose span doesn't contain them, so `pathTo` stops at the enum
+       * (see `MetalsInteractive.enumCaseAtName`).
+       */
+      case _ :: _ if MetalsInteractive.enumCaseOnPath(path, pos).exists =>
+        val sym = MetalsInteractive.enumCaseOnPath(path, pos)
+        val start = sym.span.point
+        Some(symbolAlternatives(sym), pos.withSpan(Span(start, start + sym.name.decode.toString.length, start)))
+
       /** For traversing annotations:
        *
        *  ```
