@@ -248,7 +248,7 @@ class PcDefinitionProvider(
     try
       val file = symbol.associatedFile
       val backedByJavaBase =
-        file != null && file.underlyingSource.exists(_.name == "java.base.jar")
+        file != null && file.enclosing.exists(_.name == "java.base.jar")
       if !backedByJavaBase then Nil
       else
         val cp = ctx.settings.classpath.value
