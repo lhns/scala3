@@ -74,7 +74,7 @@ object Rewrites {
 
     def writeBack(): Unit =
       assert(source.file != null, "Cannot rewrite nonexistent file!")
-      val chars = apply(source.content)
+      val chars = apply(source.content())
       val osw = OutputStreamWriter(source.file.output, UTF_8)
       try osw.write(chars, 0, chars.length)
       finally osw.close()

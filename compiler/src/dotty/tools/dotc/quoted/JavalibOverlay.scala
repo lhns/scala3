@@ -101,7 +101,7 @@ final class JavalibOverlay(root: AbstractFile):
         false
       else
         try
-          val unpickler = new DottyUnpickler(file, file.toByteArray, isBestEffortTasty = false)
+          val unpickler = new DottyUnpickler(file, isBestEffortTasty = false)
           units(name) = unpickler
           val sctx = ctx.withSource(NoSource)
           unpickler.enterDetached(tops, loadByRef)(using sctx)
@@ -206,5 +206,5 @@ object JavalibOverlay:
   private def create()(using Context): Option[JavalibOverlay] =
     ctx.settings.XmacroSettings.value.collectFirst { case s if s.startsWith("javalibTasty=") => s.stripPrefix("javalibTasty=") }.flatMap { path =>
       // a jar (zip) or a directory
-      Option(AbstractFile.getDirectory(dotty.tools.io.File(path))).map(new JavalibOverlay(_))
+      Option(AbstractFile.getDirectory(dotty.tools.io.File(path).jpath, ctx.settings.javaOutputVersion.value)).map(new JavalibOverlay(_))
     }

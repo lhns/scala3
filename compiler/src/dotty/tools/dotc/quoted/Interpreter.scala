@@ -4728,13 +4728,13 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
           case (s: Symbol) :: (name: String) :: Nil =>
             val prefix = if s.isClass then s.asClass.thisType else s.denot.namedType
             Some(prefix.allMembers.iterator.map(_.symbol).filter(sym =>
-              sym.isTerm && sym.is(Method) && !sym.isConstructor && !sym.isPrivate && sym.name.toString == name).toList)
+              sym.isTerm && sym.is(Method) && !sym.isConstructor && !sym.is(Private) && sym.name.toString == name).toList)
           case _ => None
       case ("methodMembers" | "memberMethods") if ownerName == "SymbolMethods" =>
         args.headOption.collect { case s: Symbol =>
           val prefix = if s.isClass then s.asClass.thisType else s.denot.namedType
           prefix.allMembers.iterator.map(_.symbol).filter(sym =>
-            sym.isTerm && sym.is(Method) && !sym.isConstructor && !sym.isPrivate).toList
+            sym.isTerm && sym.is(Method) && !sym.isConstructor && !sym.is(Private)).toList
         }
       case "declaredMethod" if ownerName == "SymbolMethods" =>
         args match

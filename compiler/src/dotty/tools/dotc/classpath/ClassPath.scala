@@ -7,7 +7,7 @@ import dotty.tools.dotc
 import dotty.tools.io.File.pathSeparator
 import dotty.tools.io.{AbstractFile, Directory, File, FileExtension}
 
-import java.net.URL
+import java.net.URI
 import java.util.regex.PatternSyntaxException
 
 import scala.collection.mutable.ArrayBuffer
@@ -16,7 +16,8 @@ import scala.collection.mutable.ArrayBuffer
  * A representation of the compiler's class- or sourcepath.
  */
 trait ClassPath {
-  def asURLs: Seq[URL] = Seq.empty
+  // java.net.URL does not exist on Scala Native (patches/scala3-0006)
+  def asURLs: Seq[URI] = Seq.empty
   def hasPackage(pkg: String): Boolean = false
   def packages(inPackage: String): Iterable[String] = Seq.empty
   def classes(inPackage: String): Iterable[BinaryFileEntry] = Seq.empty

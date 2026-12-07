@@ -595,8 +595,9 @@ object Symbols extends SymUtils {
       try
         val jarPath: java.nio.file.Path | Null = file match
           case null => null
-          case f => f.underlyingSource match
-            case Some(zip: io.ZipArchive) => zip.jpath
+          // a zip entry's `enclosing` is its archive
+          case f => f.enclosing match
+            case Some(zip) if zip.ext.isJarOrZip => zip.jpath
             case _ => null
         if jarPath == null then NoSource
         else

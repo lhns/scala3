@@ -2,7 +2,7 @@ package dotty.tools.dotc
 package config
 
 import Settings.Setting.ChoiceWithHelp
-import dotty.tools.io.{AbstractFile, Directory, PlainDirectory, NoAbstractFile}
+import dotty.tools.io.{AbstractFile, Directory, PlainDirectory}
 
 object ScalaSettingsProperties:
 

@@ -3082,7 +3082,7 @@ object Parsers {
               val span = Span(start, in.lastOffset)
               warning(IllegalLiteral(), start)
               unpatch(ctx.compilationUnit.source, span)
-              val text = new String(source.content, start, span.end - start)
+              val text = new String(source.content(), start, span.end - start)
               patch(span, s"($text)")
             case _ =>
           in.nextToken()

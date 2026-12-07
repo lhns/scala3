@@ -4,7 +4,7 @@ import dotty.tools.dotc.classpath.SourceFileEntry
 import dotty.tools.dotc.classpath.ClassPath
 
 import java.io.File
-import java.net.URL
+import java.net.URI
 
 /**
  * A ClassPath implementation that can find sources regardless of the directory where they're declared.

@@ -18,7 +18,7 @@ import dotty.tools.dotc.core.Types.*
 import dotty.tools.dotc.typer.Applications.*
 import dotty.tools.dotc.util.{NoSourcePosition, SrcPos}
 import dotty.tools.io
-import dotty.tools.io.{AbstractFile, PlainFile, ZipArchive, NoAbstractFile, FileExtension}
+import dotty.tools.io.{AbstractFile, PlainFile, ZipArchive, FileExtension}
 import DependencyContext.*
 
 import scala.collection.{Set, mutable}
