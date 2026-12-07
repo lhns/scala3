@@ -2578,6 +2578,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     if intrinsic.isEmpty then intrinsic = interpretCollectionFactory(moduleClass, fn, args)
     if intrinsic.isEmpty then intrinsic = interpretBoxingIntrinsic(fn, args)
     if intrinsic.isEmpty then intrinsic = interpretJavaReflectionIntrinsic(fn, args)
+    if intrinsic.isEmpty then intrinsic = hostResourceStatic(fn, args)
     if intrinsic.isEmpty then intrinsic = interpretQuotesApi(None, fn, args)
     if intrinsic.isEmpty then intrinsic = interpretHearthServiceLoader(fn, args)
     if intrinsic.isEmpty then intrinsic = wellKnownSingleton(fn)
@@ -3607,6 +3608,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     // GC-aware weak reference) work fine as-is on this toolchain too, so
     // just build the real host object instead of interpreting a
     // nonexistent constructor body.
+    // `new ZipFile(path)` (Dumbo's `ResourceFilePath.fromResourcesDir`, listing a jar's resources): see `HostResourceCalls`.
+    else if fn.owner.name.toString == "ZipFile" && fn.owner.is(JavaDefined) then
+      HostResourceCalls.newInstance(fn.owner.fullName.toString, rawArgs.filterNot(_.isEmpty).map(interpretTree))
     else if fn.owner.name.toString == "WeakReference" && fn.owner.is(JavaDefined) then
       rawArgs.filterNot(_.isEmpty) match
         case v :: Nil => Some(new java.lang.ref.WeakReference(interpretTree(v)))
@@ -4396,8 +4400,18 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
   private def hostValueCall(receiver: Object, fn: Symbol, args: List[Object]): Option[Object] =
     receiver match
       case s: String => HostValueCalls.string(s, fn.name.toString, args)
-      case _ if args.isEmpty => HostValueCalls.numericConversion(receiver, fn.name.toString)
-      case _ => None
+      // A static Java method reached with its module as the receiver (see `interpretJavaReflectionIntrinsic`'s call site).
+      case _: ModuleValue => hostResourceStatic(fn, args)
+      case _ =>
+        val r = if args.isEmpty then HostValueCalls.numericConversion(receiver, fn.name.toString) else None
+        if r.isDefined then r else HostResourceCalls.instance(receiver, fn.name.toString, args)
+
+  /** The macro class loader's stand-in (see `HostResourceCalls`). */
+  private lazy val classpathLoader = HostResourceCalls.ClasspathLoader(ctx.settings.classpath.value)
+
+  private def hostResourceStatic(fn: Symbol, args: List[Object]): Option[Object] =
+    if fn.owner.is(JavaDefined) then HostResourceCalls.static(fn.owner.fullName.toString.stripSuffix("$"), fn.name.toString, args)
+    else None
 
   /** An interpreted instance of a javalib class whose `toString` has a real body. */
   private def hasJavalibToString(receiver: Object)(using Context): Boolean = receiver match
@@ -6780,14 +6794,23 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
       // from the type's own symbol instead of any real reflection.
       case (t: dotty.tools.dotc.core.Types.Type @unchecked, "isPrimitive", Nil) =>
         Some(Boolean.box(t.typeSymbol.isPrimitiveValueClass))
-      // `classOf[T].getClassLoader`: same "no real `Class`, so no real
-      // reflection" story as `isPrimitive` above -- `null` is also the
-      // faithful answer a real JVM gives for a bootstrap-loaded class like
-      // `classOf[Object]`, and it's all `Class.forName` below (the only
-      // real caller of this, via `scala.runtime.ClassValueCompat`'s
-      // JDK-feature probe) ever does with the loader it's handed.
-      case (_: dotty.tools.dotc.core.Types.Type @unchecked, "getClassLoader", Nil) =>
-        Some(null)
+      // `getClass.getClassLoader`/`classOf[T].getClassLoader`: the macro
+      // class loader, whose resources are those of the compile classpath
+      // (Dumbo's `getResources("db/migration")`), see `HostResourceCalls`.
+      // `Class.forName` ignores the loader it is handed
+      // (`scala.runtime.ClassValueCompat`'s JDK-feature probe).
+      case (_, "getClassLoader", Nil) if fn.owner.name.toString == "Class" && fn.owner.is(JavaDefined) =>
+        Some(classpathLoader)
+      case (l: HostResourceCalls.ClasspathLoader, name, _) => HostResourceCalls.loaderCall(l, name, args)
+      // `Class#getResource(AsStream)`, relative to the class's package. A
+      // `classOf[T]` is a dotc `Type`; any other `Class` here is a host one
+      // (`getClass` of an interpreted object), whose package is not the
+      // macro's, so its relative names resolve from the root.
+      case (t: dotty.tools.dotc.core.Types.Type @unchecked, "getResource" | "getResourceAsStream", _) if fn.owner.name.toString == "Class" && fn.owner.is(JavaDefined) =>
+        val pkg = t.typeSymbol.enclosingPackageClass
+        HostResourceCalls.classResourceCall(classpathLoader, if pkg.isEffectiveRoot then "" else pkg.fullName.toString, fn.name.toString, args)
+      case (_: Class[?], "getResource" | "getResourceAsStream", _) if fn.owner.name.toString == "Class" && fn.owner.is(JavaDefined) =>
+        HostResourceCalls.classResourceCall(classpathLoader, "", fn.name.toString, args)
       // `x.getClass()` on a REAL host object (e.g. a real `Array[Object]`
       // built by an interpreted `ArrayBuilder`, seen via `Array.copy`'s own
       // real body, reached through http4s's `uri"..."` literal macro) --
