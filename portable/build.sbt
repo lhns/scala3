@@ -162,6 +162,24 @@ lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   )
   .nativeSettings(
     Compile / mainClass := Some("dotty.tools.dotc.Main"),
+    // Link settings (docker/build-native.sh sets the env vars). Debug links fastest; scalino ships
+    // release-size/release-fast. Multithreading: dotc's Pickler/Executor use threads.
+    nativeConfig ~= { c =>
+      import scala.scalanative.build.{GC, Mode}
+      val mode = sys.env.getOrElse("DOTC_NATIVE_MODE", "debug") match {
+        case "debug" => Mode.debug
+        case "release-fast" => Mode.releaseFast
+        case "release-size" => Mode.releaseSize
+        case "release-full" => Mode.releaseFull
+        case other => sys.error(s"unknown DOTC_NATIVE_MODE $other")
+      }
+      val gc = sys.env.getOrElse("DOTC_NATIVE_GC", "immix") match {
+        case "immix" => GC.immix
+        case "commix" => GC.commix
+        case other => sys.error(s"unknown DOTC_NATIVE_GC $other")
+      }
+      c.withMode(mode).withGC(gc).withMultithreading(true).withIncrementalCompilation(false)
+    },
     Compile / sourceGenerators += Def.task { Seq(genMiniPhaseOverrides.value) }.taskValue
   )
 
