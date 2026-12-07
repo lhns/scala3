@@ -62,7 +62,11 @@ object Splicer {
       thread
     }
 
-  private def onBigStack[T](body: => T): T =
+  /** Interpreter for running a macro annotation: the same one used for splices (quotes, `Type.of`, ...). */
+  private[dotc] def macroAnnotationInterpreter(pos: SrcPos, classLoader: ClassLoader)(using Context): Interpreter =
+    new SpliceInterpreter(pos, classLoader)
+
+  private[dotc] def onBigStack[T](body: => T): T =
     if Thread.currentThread().getName == "scalino-macro" then body
     else
       try macroThread.submit(new Callable[T] { def call(): T = body }).get()
@@ -472,7 +476,10 @@ object Splicer {
             if Interpreter.debugEnabled then
               Console.err.println(s"[resolveNestedSplices] expr.show=${expr.show} envKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
             val exprImpl = resolve(interpretTree(expr), 8)
-            transform(exprImpl.tree)
+            // The same `Expr` can be spliced several times in one quote: give each use its own
+            // copy of the definitions it contains (a shared `Bind`/`ValDef` symbol defined at
+            // two places confuses later phases, e.g. PatternMatcher/LambdaLift).
+            transform(exprImpl.tree.changeNonLocalOwners(ctx.owner))
           case _ => super.transform(t)
       }
       resolver.transform(tree)
