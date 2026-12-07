@@ -172,9 +172,13 @@ object ScalinoInterpret:
   def runMain(mainClass: String, progArgs: Array[String])(using Context): Int =
     // Classes of the empty package aren't reachable through `staticRef` from the root.
     val dot = mainClass.lastIndexOf('.')
+    // Walk the package path one term member at a time: `getPackageClassIfDefined` looks the path
+    // up as a type name, which finds no package (`app.main` reported "no main method").
     val owner =
       if dot < 0 then defn.EmptyPackageClass
-      else getPackageClassIfDefined(mainClass.substring(0, dot))
+      else mainClass.substring(0, dot).split('.').foldLeft(defn.RootClass: Symbol) { (pkg, part) =>
+        if pkg.exists then pkg.info.decl(part.toTermName).symbol.moduleClass else NoSymbol
+      }
     val simple = mainClass.substring(dot + 1)
     def member(name: Name): Symbol = if owner.exists then owner.info.decl(name).symbol else NoSymbol
     val moduleCls = member(simple.toTermName).moduleClass

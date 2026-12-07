@@ -2666,6 +2666,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     def elems: scala.collection.Seq[Object] = args match
       case (s: scala.collection.Seq[Object] @unchecked) :: Nil => s
       case (s: scala.collection.Seq[Object] @unchecked) :: _ => s
+      // `Array.apply(x: Int, xs: Int*)` (the primitive overloads): the first element apart
+      case first :: (rest: scala.collection.Seq[Object] @unchecked) :: _
+          if fn.info.firstParamTypes.lengthCompare(2) == 0 && fn.info.firstParamTypes(1).isRepeatedParam =>
+        first +: rest
       case other => other
     def buildFrom(name: String, source: scala.collection.Seq[Object]): Option[Object] =
       name.stripSuffix("$") match
