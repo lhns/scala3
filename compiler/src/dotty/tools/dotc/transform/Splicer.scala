@@ -42,12 +42,33 @@ object Splicer {
    *
    *  See: `Staging`
    */
+  /** Runs `body` on a fresh thread with a very large stack and waits for it.
+   *
+   *  The tree-walking macro interpreter recurses natively (every interpreted
+   *  call costs several large native frames), and a real derivation such as
+   *  chimney's nests hundreds of interpreted calls: the compiler's own
+   *  (default, 8MB) main-thread stack overflows long before the macro
+   *  finishes. The stack is only reserved, not committed, so this costs
+   *  nothing for small macros.
+   */
+  private def onBigStack[T](body: => T): T =
+    if Thread.currentThread().getName == "scalino-macro" then body
+    else
+      var result: Either[Throwable, T] | Null = null
+      val thread = new Thread(null, () => { result = try Right(body) catch { case e: Throwable => Left(e) } }, "scalino-macro", 512L * 1024 * 1024)
+      thread.start()
+      thread.join()
+      result match
+        case Right(v) => v
+        case Left(e) => throw e
+        case null => throw new IllegalStateException("macro expansion thread produced no result")
+
   def splice(tree: Tree, splicePos: SrcPos, spliceExpansionPos: SrcPos, classLoader: ClassLoader)(using Context): Tree = tree match {
     case Quote(quotedTree, Nil) => quotedTree
     case _ =>
       val owner = ctx.owner
       val macroOwner = newSymbol(owner, nme.MACROkw, Macro | Synthetic, defn.AnyType, coord = tree.span)
-      try
+      try onBigStack {
         val sliceContext = SpliceScope.contextWithNewSpliceScope(splicePos.sourcePos).withOwner(macroOwner)
         inContext(sliceContext) {
           val oldContextClassLoader = Thread.currentThread().getContextClassLoader
@@ -86,6 +107,7 @@ object Splicer {
             Thread.currentThread().setContextClassLoader(oldContextClassLoader)
           }
         }.changeOwner(macroOwner, ctx.owner)
+      }
       catch {
         case ex: CompilationUnit.SuspendException =>
           throw ex
@@ -387,7 +409,7 @@ object Splicer {
           Console.err.println(s"[quoteTypeBindings] body2=${body2.show} typeBindings=${typeBindings.map((s, t) => s"$s(${System.identityHashCode(s)})->${t.show}")} fullEnvKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
         val body3 =
           if typeBindings.isEmpty then body2
-          else new TreeTypeMap(typeMap = _.subst(typeBindings.map(_._1), typeBindings.map(_._2))).transform(body2)
+          else new TreeTypeMap(typeMap = tp => resolveDependentType(tp.subst(typeBindings.map(_._1), typeBindings.map(_._2)))).transform(body2)
         if Interpreter.debugEnabled then
           Console.err.println(s"[quoteBody3] body2.show=${body2.show} body3.show=${body3.show} body3.tpe=${body3.tpe.show}")
         new ExprImpl(Inlined(EmptyTree, Nil, body3.changeNonLocalOwners(ctx.owner)).withSpan(body3.span), SpliceScope.getCurrent)
@@ -402,9 +424,9 @@ object Splicer {
         // as the term-quote case above does, so the resulting `Type[T]`
         // carries the real type (it's what `case '[List[t]]` then matches).
         val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList
-        val quoted1 =
-          if typeBindings.isEmpty then quoted
-          else new TreeTypeMap(typeMap = _.subst(typeBindings.map(_._1), typeBindings.map(_._2))).transform(quoted)
+        // Also path-dependent types (`init.Underlying`, with `init` an
+        // interpreted value): see `Interpreter#resolveDependentType`.
+        val quoted1 = new TreeTypeMap(typeMap = tp => resolveDependentType(tp.subst(typeBindings.map(_._1), typeBindings.map(_._2)))).transform(quoted)
         new TypeImpl(quoted1.changeNonLocalOwners(ctx.owner), SpliceScope.getCurrent)
 
       case _ =>
