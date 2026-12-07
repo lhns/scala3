@@ -426,7 +426,7 @@ object Splicer {
             new TreeTypeMap(typeMap = tp => resolveDependentType(tp.subst(from, to))).transform(body2)
         if Interpreter.debugEnabled then
           Console.err.println(s"[quoteBody3] body2.show=${body2.show} body3.show=${body3.show} body3.tpe=${body3.tpe.show}")
-        new ExprImpl(Inlined(EmptyTree, Nil, body3.changeNonLocalOwners(ctx.owner)).withSpan(body3.span), SpliceScope.getCurrent)
+        new ExprImpl(Inlined(EmptyTree, Nil, withOwner(body3)).withSpan(body3.span), SpliceScope.getCurrent)
 
       // Interpret level -1 `Type.of[T]`
       case Apply(TypeApply(fn, quoted :: Nil), _) if fn.symbol == defn.QuotedTypeModule_of =>
@@ -458,6 +458,23 @@ object Splicer {
      *  all interprets directly to an `ExprImpl` too. Recurses into the
      *  result in case it contains further nested splices.
      */
+    /** The quote's tree as the `Expr` it evaluates to: `tree.changeNonLocalOwners(ctx.owner)`,
+     *  unless its definitions already belong to `ctx.owner` (they do once the quote's body was
+     *  moved there above): the change copies them even then, and an `Expr` a nested splice built
+     *  from one of them (borer's `renderEach` keeps `Val.of('x)` of the `val x` the quote defines)
+     *  would then refer to a definition no longer in the tree. Not for a spliced `Expr`, which is
+     *  copied on purpose (see `resolveNestedSplices`).
+     */
+    private def withOwner(tree: Tree): Tree =
+      val owners = new tpd.TreeAccumulator[Set[Symbol]] {
+        def apply(ss: Set[Symbol], t: Tree)(using Context) = t match
+          case t: DefTree =>
+            val sym = t.symbol
+            if sym.exists && !sym.owner.is(Package) then ss + sym.owner else ss
+          case _ => foldOver(ss, t)
+      }.apply(Set.empty, tree)
+      if owners.forall(_ == ctx.owner) then tree else tree.changeNonLocalOwners(ctx.owner)
+
     private def resolveNestedSplices(tree: Tree)(implicit env: Env): Tree =
       val resolver = new tpd.TreeMap {
         override def transform(t: Tree)(using Context): Tree = t match

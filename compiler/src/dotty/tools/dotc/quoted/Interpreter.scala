@@ -2077,7 +2077,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
    */
   private def boundPatternType(tp: Type, bindingSyms: Set[Symbol])(using env: Env): Type =
     // Most patterns mention no bound type parameter: don't scan `env` for them.
-    if !tp.existsPart { case tr: TypeRef => tr.symbol.isAbstractOrParamType && !bindingSyms.contains(tr.symbol) && env.contains(tr.symbol); case _ => false } then
+    if !tp.existsPart { case tr: TypeRef => !tr.symbol.isClass && !bindingSyms.contains(tr.symbol) && env.contains(tr.symbol); case _ => false } then
       return resolveDependentType(tp)
     val bindings = env.iterator.collect { case (sym, t: Type) if sym.isType && !bindingSyms.contains(sym) => (sym, t) }.toList
     val substituted = if bindings.isEmpty then tp else tp.subst(bindings.map(_._1), bindings.map(_._2))
@@ -3583,8 +3583,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
           inherited.flatMap { (param, arg, concrete) =>
             if concrete then (param, arg) :: Nil
             else
+              // What it is bound to may itself mention a type parameter of the code being
+              // compiled (`deriveCodec[Good[T]]` in a `given [T]`): kept as it is.
               val arg1 = if typeBinds.isEmpty then arg else arg.subst(typeBinds.map(_._1), typeBinds.map(_._2))
-              if arg1.existsPart(_.typeSymbol.isTypeParam) then Nil else (param, arg1) :: Nil
+              if arg1 eq arg then Nil else (param, arg1) :: Nil
           }
         // Resolved once per instance, in the environment it was created in (every call on it
         // passes here; hearth makes many such anonymous instances).
@@ -8304,14 +8306,17 @@ final class InterpretedInstance(val cls: Symbol, val outerEnv: Map[Symbol, Objec
   // under reference identity (the default `AnyRef#equals` this class would
   // otherwise inherit unchanged), every freshly-rebuilt but content-
   // identical instance compares unequal forever, an infinite loop.
+  //
+  // Only the constructor's own parameters, like the generated `equals`: a case class's other
+  // fields (a `var parent` backlink, a `lazy val`'s cache) are not part of its value, and can make
+  // the structure cyclic (borer's `AdtTypeNode` links every node to its parent).
+  private lazy val caseFieldNames: List[String] = cls.caseAccessors.map(_.name.toString)
   override def equals(other: Any): Boolean = other match
-    case that: InterpretedInstance if cls.is(Case) && that.cls == cls => this.fields == that.fields
+    case that: InterpretedInstance if cls.is(Case) && that.cls == cls =>
+      (this eq that) || caseFieldNames.forall(n => this.fields.get(n) == that.fields.get(n))
     case _ => super.equals(other)
   override def hashCode(): Int =
-    // Order-independent (`fields`' own iteration order isn't guaranteed
-    // stable) to actually satisfy the equals/hashCode contract against the
-    // order-independent `Map#equals` `equals` above delegates to.
-    if cls.is(Case) then cls.hashCode + fields.iterator.map((k, v) => k.hashCode ^ (if v == null then 0 else v.hashCode)).sum
+    if cls.is(Case) then caseFieldNames.foldLeft(cls.hashCode)((h, n) => 31 * h + fields.get(n).##)
     else super.hashCode()
 
 /** `InterpretedInstance.fields` keys of an interpreted exception's message and cause. */
