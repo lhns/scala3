@@ -25,6 +25,20 @@ object HostValueCalls:
   private def box(b: Boolean): Object = java.lang.Boolean.valueOf(b)
   private def box(i: Int): Object = Integer.valueOf(i)
 
+  /** A host `java.util.Random`/`SecureRandom` (see `Interpreter#newStdlibCollection`). */
+  def random(r: java.util.Random, name: String, args: List[Object]): Option[Object] =
+    (name, args) match
+      case ("nextBytes", (bytes: Array[Byte]) :: Nil) => r.nextBytes(bytes); Some(scala.runtime.BoxedUnit.UNIT)
+      case ("nextInt", Nil) => Some(box(r.nextInt()))
+      case ("nextInt", bound :: Nil) if isInt(bound) => Some(box(r.nextInt(int(bound))))
+      case ("nextLong", Nil) => Some(java.lang.Long.valueOf(r.nextLong()))
+      case ("nextDouble", Nil) => Some(java.lang.Double.valueOf(r.nextDouble()))
+      case ("nextFloat", Nil) => Some(java.lang.Float.valueOf(r.nextFloat()))
+      case ("nextBoolean", Nil) => Some(box(r.nextBoolean()))
+      case ("nextGaussian", Nil) => Some(java.lang.Double.valueOf(r.nextGaussian()))
+      case ("setSeed", (seed: java.lang.Long) :: Nil) => r.setSeed(seed.longValue); Some(scala.runtime.BoxedUnit.UNIT)
+      case _ => None
+
   def string(s: String, name: String, args: List[Object]): Option[Object] =
     (name, args) match
       case ("length", Nil) => Some(box(s.length))
