@@ -55,7 +55,7 @@ object TastyPrinter:
           printTasty(arg, Files.readAllBytes(path), arg.endsWith(".betasty"))
         else
           println("File not found: " + arg)
-          System.exit(1)
+          dotty.tools.dotc.util.HostCompat.exit(1)
       else if arg.endsWith(".jar") then
         val jar = JarArchive.open(Path(arg))
         try
@@ -64,7 +64,7 @@ object TastyPrinter:
         finally jar.close()
       else
         println(s"Not a '.tasty' or '.jar' file: $arg")
-        System.exit(1)
+        dotty.tools.dotc.util.HostCompat.exit(1)
 
     if printLastLine then
       println(line)

@@ -127,7 +127,7 @@ private [profile] object FileUtils {
       }
     }
 
-    def newLine(): Unit = write(scala.util.Properties.lineSeparator)
+    def newLine(): Unit = write(dotty.tools.dotc.config.Properties.lineSeparator)
 
     /** slightly breaks the flush contract in that the flush is not complete when the method returns */
     override def flush(): Unit = {

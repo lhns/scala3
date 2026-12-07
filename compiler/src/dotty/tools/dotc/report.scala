@@ -73,7 +73,7 @@ object report:
   def error(msg: Message, pos: SrcPos = NoSourcePosition)(using Context): Unit =
     val fullPos = addInlineds(pos)
     ctx.reporter.report(Error(msg, fullPos))
-    if ctx.settings.YdebugError.value then Thread.dumpStack()
+    if ctx.settings.YdebugError.value then dotty.tools.dotc.util.HostCompat.dumpStack()
 
   def error(msg: => String, pos: SrcPos)(using Context): Unit =
     error(msg.toMessage, pos)
@@ -83,12 +83,12 @@ object report:
 
   private[dotc] def loadingError(failure: LoadingFailure)(using Context): Unit =
     ctx.reporter.report(new LoadingError(failure))
-    if ctx.settings.YdebugError.value then Thread.dumpStack()
+    if ctx.settings.YdebugError.value then dotty.tools.dotc.util.HostCompat.dumpStack()
 
   def error(ex: TypeError, pos: SrcPos)(using Context): Unit =
     val fullPos = addInlineds(pos)
     ctx.reporter.report(new StickyError(ex.toMessage, fullPos))
-    if ctx.settings.YdebugError.value then Thread.dumpStack()
+    if ctx.settings.YdebugError.value then dotty.tools.dotc.util.HostCompat.dumpStack()
     if ctx.settings.YdebugTypeError.value then ex.printStackTrace()
 
   def bestEffortError(ex: Throwable, msg: String)(using Context): Unit =
@@ -173,7 +173,7 @@ object report:
       "while compiling"    -> ctx.compilationUnit,
       "during phase"       -> ctx.phase.megaPhase,
       "mode"               -> ctx.mode,
-      "library version"    -> scala.util.Properties.versionString,
+      "library version"    -> dotty.tools.dotc.util.HostCompat.scalaLibraryVersionString,
       "compiler version"   -> dotty.tools.dotc.config.Properties.versionString,
       "settings"           -> settings.map(showSetting).mkString(" "),
     ))

@@ -1,0 +1,109 @@
+package javalibnode
+
+import scala.scalajs.js
+import scala.scalajs.js.annotation.*
+import scala.scalajs.js.typedarray.*
+
+/** Facades over Node's synchronous APIs: the only place that touches Node.
+ *  Everything else in this project is plain JDK API written against these. */
+@js.native @JSImport("fs", JSImport.Namespace)
+private[javalibnode] object FsNative extends js.Object:
+  def readFileSync(path: String): Uint8Array = js.native
+  def writeFileSync(path: String, data: ArrayBufferView): Unit = js.native
+  def appendFileSync(path: String, data: ArrayBufferView): Unit = js.native
+  def statSync(path: String, options: js.Object): js.UndefOr[Stats] = js.native
+  def readdirSync(path: String): js.Array[String] = js.native
+  def mkdirSync(path: String, options: js.Object): js.Any = js.native
+  def unlinkSync(path: String): Unit = js.native
+  def rmdirSync(path: String): Unit = js.native
+  def renameSync(from: String, to: String): Unit = js.native
+  def realpathSync(path: String): String = js.native
+  def utimesSync(path: String, atime: Double, mtime: Double): Unit = js.native
+  def accessSync(path: String, mode: Int): Unit = js.native
+  def openSync(path: String, flags: String): Int = js.native
+  def writeSync(fd: Int, data: ArrayBufferView, offset: Int, length: Int): Int = js.native
+  def closeSync(fd: Int): Unit = js.native
+
+@js.native
+private[javalibnode] trait Stats extends js.Object:
+  val size: Double = js.native
+  val mtimeMs: Double = js.native
+  def isFile(): Boolean = js.native
+  def isDirectory(): Boolean = js.native
+
+@js.native @JSImport("path", JSImport.Namespace)
+private[javalibnode] object PathNative extends js.Object:
+  val sep: String = js.native
+  val delimiter: String = js.native
+  def isAbsolute(p: String): Boolean = js.native
+  def resolve(parts: String*): String = js.native
+
+@js.native @JSImport("zlib", JSImport.Namespace)
+private[javalibnode] object ZlibNative extends js.Object:
+  def inflateRawSync(data: ArrayBufferView): Uint8Array = js.native
+
+@js.native @JSImport("url", JSImport.Namespace)
+private[javalibnode] object UrlNative extends js.Object:
+  def fileURLToPath(url: String): String = js.native
+
+/** Scala-level view of the file system. Node errors (`code`: ENOENT, ...) become JDK exceptions. */
+object Fs:
+  val sep: String = PathNative.sep
+  val separatorChar: Char = sep.charAt(0)
+  val pathSeparator: String = PathNative.delimiter
+
+  def cwd: String = js.Dynamic.global.process.cwd().asInstanceOf[String]
+  def isAbsolute(p: String): Boolean = PathNative.isAbsolute(p)
+
+  private val noThrow = js.Dynamic.literal(throwIfNoEntry = false)
+
+  private def stat(p: String): Option[Stats] =
+    try FsNative.statSync(p, noThrow).toOption catch case _: js.JavaScriptException => None
+
+  def exists(p: String): Boolean = stat(p).isDefined
+  def isFile(p: String): Boolean = stat(p).exists(_.isFile())
+  def isDirectory(p: String): Boolean = stat(p).exists(_.isDirectory())
+  def size(p: String): Long = stat(p).fold(0L)(_.size.toLong)
+  def mtime(p: String): Long = stat(p).fold(0L)(_.mtimeMs.toLong)
+
+  def toBytes(a: Uint8Array): Array[Byte] =
+    int8Array2ByteArray(new Int8Array(a.buffer, a.byteOffset, a.length))
+
+  def readFile(p: String): Array[Byte] = wrap(p)(toBytes(FsNative.readFileSync(p)))
+
+  def writeFile(p: String, data: Array[Byte], append: Boolean): Unit = wrap(p) {
+    val view = byteArray2Int8Array(data)
+    if append then FsNative.appendFileSync(p, view) else FsNative.writeFileSync(p, view)
+  }
+
+  def list(p: String): Array[String] = wrap(p)(FsNative.readdirSync(p).toArray)
+
+  def mkdir(p: String): Unit = wrap(p)(FsNative.mkdirSync(p, js.Dynamic.literal()))
+  def mkdirs(p: String): Unit = wrap(p)(FsNative.mkdirSync(p, js.Dynamic.literal(recursive = true)))
+  def delete(p: String): Unit =
+    wrap(p)(if isDirectory(p) then FsNative.rmdirSync(p) else FsNative.unlinkSync(p))
+  def rename(from: String, to: String): Unit = wrap(from)(FsNative.renameSync(from, to))
+  def realpath(p: String): String = wrap(p)(FsNative.realpathSync(p))
+  def setMtime(p: String, millis: Long): Unit =
+    wrap(p)(FsNative.utimesSync(p, millis / 1000.0, millis / 1000.0))
+
+  def openForWrite(p: String, append: Boolean): Int = wrap(p)(FsNative.openSync(p, if append then "a" else "w"))
+  def write(fd: Int, b: Array[Byte], off: Int, len: Int): Unit =
+    val view = byteArray2Int8Array(b)
+    var done = 0
+    while done < len do done += FsNative.writeSync(fd, view, off + done, len - done)
+  def close(fd: Int): Unit = FsNative.closeSync(fd)
+
+  def inflateRaw(data: Array[Byte]): Array[Byte] =
+    toBytes(ZlibNative.inflateRawSync(byteArray2Int8Array(data)))
+
+  /** Run a Node call, translating its error into the JDK exception javac-compiled callers expect. */
+  def wrap[T](p: String)(body: => T): T =
+    try body
+    catch
+      case e: js.JavaScriptException =>
+        val code = e.exception.asInstanceOf[js.Dynamic].code.asInstanceOf[js.UndefOr[String]].toOption
+        code match
+          case Some("ENOENT") => throw new java.nio.file.NoSuchFileException(p)
+          case Some("EEXIST") => throw new java.nio.file.FileAlreadyExistsException(p)
+          case _ => throw new java.io.IOException(p + ": " + e.getMessage)

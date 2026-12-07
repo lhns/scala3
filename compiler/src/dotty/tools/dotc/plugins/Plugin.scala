@@ -94,7 +94,7 @@ object Plugin {
    *  goes unused; this just returns a real, already-existing classloader reference instead of
    *  constructing a new one.
    */
-  private def loaderFor(locations: Seq[Path]): ClassLoader = classOf[Plugin].getClassLoader
+  private def loaderFor(locations: Seq[Path]): ClassLoader = dotty.tools.dotc.util.HostCompat.classLoaderOf(classOf[Plugin]).nn
 
   type AnyClass = Class[?]
 

@@ -42,7 +42,12 @@ final class DataReader(file: dotty.tools.io.AbstractFile) {
   def bp_=(i: Int): Unit = bb.position(i)
 
   def getByte(mybp: Int): Byte = bb.get(mybp)
-  def getBytes(mybp: Int, bytes: Array[Byte]): Unit = bb.get(mybp, bytes, 0, bytes.length)
+  def getBytes(mybp: Int, bytes: Array[Byte]): Unit =
+    // absolute bulk `get` is Java 13+ (missing from Scala.js's javalib)
+    var i = 0
+    while i < bytes.length do
+      bytes(i) = bb.get(mybp + i)
+      i += 1
 
   def getUTF(mybp: Int, len: Int): String = {
     val saved = bb.position()

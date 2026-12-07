@@ -38,6 +38,13 @@ lazy val tools = project.in(file("tools"))
     Compile / unmanagedSources / includeFilter := "*.java"
   )
 
+// JDK classes that Scala.js's javalib lacks, backed by Node's synchronous APIs (see javalib-node/).
+lazy val javalibNode = project.in(file("javalib-node"))
+  .enablePlugins(ScalaJSPlugin)
+  .settings(
+    scalacOptions ++= Seq("-language:implicitConversions", "-Wconf:any:silent")
+  )
+
 lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .crossType(CrossType.Full)
   .in(file("compiler"))
@@ -84,7 +91,30 @@ lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       Seq(out)
     }.taskValue
   )
+  .jsConfigure(_.dependsOn(javalibNode))
   .jsSettings(
+    // The JVM/Native HostCompat and util.concurrent use threads and class loaders; the JS ones are under compiler/js/.
+    Compile / unmanagedSources := (Compile / unmanagedSources).value.filterNot { f =>
+      val p = f.getPath.replace(java.io.File.separatorChar, '/')
+      Seq("HostCompat", "concurrent").exists(n => p.contains(s"/compiler/src/dotty/tools/dotc/util/$n.scala"))
+    },
+    Compile / sourceGenerators += Def.task {
+      val out = (Compile / sourceManaged).value / "JsBuildInfo.scala"
+      val libVersion = scalaVersion.value
+      IO.write(out,
+        s"""package dotty.tools.dotc.util
+           |object JsBuildInfo {
+           |  /** `scala.util.Properties.versionNumberString` of the standard library (from 3.8 on it is versioned like Scala 3). */
+           |  val scalaLibraryVersion: String = "$libVersion"
+           |}
+           |""".stripMargin)
+      Seq(out)
+    }.taskValue,
+    // java.lang.ref.* and SecureRandom: published for 2.13 only, usable from Scala 3.
+    libraryDependencies ++= Seq(
+      "org.scala-js" % "scalajs-weakreferences_sjs1_2.13" % "1.0.0",
+      "org.scala-js" % "scalajs-java-securerandom_sjs1_2.13" % "1.0.0"
+    ),
     scalaJSUseMainModuleInitializer := true,
     Compile / mainClass := Some("dotty.tools.portable.PortableDotcMain"),
     scalaJSLinkerConfig ~= {

@@ -67,7 +67,7 @@ class ClassPathFactory(precomputedSourcePackages: Option[LogicalPackage] = None)
     yield dir
 
     val expanded =
-      if scala.util.Properties.propOrFalse("scala.expandjavacp") then
+      if dotty.tools.dotc.config.Properties.propOrFalse("scala.expandjavacp") then
         for
           file <- files
           a <- expandManifestPath(file.path)

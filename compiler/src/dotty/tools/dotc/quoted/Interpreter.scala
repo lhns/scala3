@@ -6133,7 +6133,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
       // just run the real JDK method directly, the same way `Math` below does.
       case "getBoolean" if fn.owner == defn.BoxedBooleanModule.moduleClass =>
         args match
-          case List(s: String) => Some(Boolean.box(java.lang.Boolean.getBoolean(s)))
+          case List(s: String) => Some(Boolean.box(java.lang.Boolean.parseBoolean(System.getProperty(s))))
           case _ => None
       // `java.lang.Class.forName(name[, initialize, loader])`: real
       // JDK-native reflection, and genuinely unanswerable here -- this
@@ -6154,7 +6154,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         // `withDiscriminatorFieldName(Some("type"))`) looks up by name to
         // call `apply` on. Those are already loaded in this very process.
         if name.startsWith("scala.") && name.endsWith("$") then
-          try Some(Class.forName(name))
+          try Some(dotty.tools.dotc.util.HostCompat.classForName(name))
           catch case _: ClassNotFoundException | _: LinkageError => throw classNotFound(name)
         else throw classNotFound(name)
       case name if ownerStripped == "Math" =>
@@ -7910,7 +7910,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
       case (m: java.util.regex.Matcher, "find", List(i: Integer)) => Some(Boolean.box(m.find(i)))
       case (m: java.util.regex.Matcher, "matches", Nil) => Some(Boolean.box(m.matches()))
       case (m: java.util.regex.Matcher, "lookingAt", Nil) => Some(Boolean.box(m.lookingAt()))
-      case (m: java.util.regex.Matcher, "hitEnd", Nil) => Some(Boolean.box(m.hitEnd()))
+      case (m: java.util.regex.Matcher, "hitEnd", Nil) => Some(Boolean.box(dotty.tools.dotc.util.HostCompat.hitEnd(m)))
       case (m: java.util.regex.Matcher, "reset", Nil) => Some(m.reset())
       case (m: java.util.regex.Matcher, "reset", List(s: CharSequence @unchecked)) => Some(m.reset(s))
       case (m: java.util.regex.Matcher, "replaceAll", List(r: String)) => Some(m.replaceAll(r))

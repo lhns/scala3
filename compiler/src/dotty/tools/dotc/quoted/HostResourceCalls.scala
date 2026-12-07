@@ -236,7 +236,7 @@ object HostResourceCalls:
         name match
           case "hasMoreElements" => Some(box(e.hasMoreElements))
           case "nextElement" => Some(e.nextElement())
-          case "asIterator" => Some(e.asIterator())
+          case "asIterator" => Some(java.util.Collections.list(e).iterator())
           case _ => None
       case (it: java.util.Iterator[Object] @unchecked, _, Nil) =>
         name match

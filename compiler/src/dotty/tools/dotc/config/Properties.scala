@@ -29,7 +29,7 @@ trait PropertiesTrait {
   /** The loaded properties */
   @sharable protected lazy val scalaProps: java.util.Properties = {
     val props = new java.util.Properties
-    val stream = pickJarBasedOn.getResourceAsStream(propFilename)
+    val stream = dotty.tools.dotc.util.HostCompat.resourceAsStream(pickJarBasedOn, propFilename)
     if (stream ne null)
       quietlyDispose(props.load(stream), stream.close)
 

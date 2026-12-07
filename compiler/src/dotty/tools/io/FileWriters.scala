@@ -150,11 +150,11 @@ object FileWriters {
     private val storeOnly = compressionLevel == Deflater.NO_COMPRESSION
 
     private val jarWriter: JarOutputStream = {
-      import scala.util.Properties.*
+      import dotty.tools.dotc.config.Properties.ScalaCompilerVersion
       val manifest = new Manifest
       val attrs = manifest.getMainAttributes
       attrs.put(MANIFEST_VERSION, "1.0")
-      attrs.put(ScalaCompilerVersion, versionNumberString)
+      attrs.put(ScalaCompilerVersion, dotty.tools.dotc.util.HostCompat.scalaLibraryVersionNumber)
       extraManifest.foreach { case (a, v) => attrs.put(a, v) }
 
       val jar = new JarOutputStream(new BufferedOutputStream(new FileOutputStream(file.file), 64000), manifest)
@@ -253,7 +253,7 @@ object FileWriters {
 
   private object DirEntryWriter {
     private val noAttributes = Array.empty[FileAttribute[?]]
-    private val isWindows = scala.util.Properties.isWin
+    private val isWindows = dotty.tools.dotc.config.Properties.isWin
     private val windowsSpecialPaths = raw"(?i)CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]".r
 
     // Otherwise users will get an obscure error when trying to create a file
