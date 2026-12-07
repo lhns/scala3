@@ -387,7 +387,10 @@ object Splicer {
         val earlyTypeBindings = env.iterator.collect { case (sym, tp: Type) if sym.isType => (sym, tp) }.toList
         val body1b =
           if earlyTypeBindings.isEmpty then body1
-          else new TreeTypeMap(typeMap = _.subst(earlyTypeBindings.map(_._1), earlyTypeBindings.map(_._2))).transform(body1)
+          else
+            // The substitution lists are built once, not per type the map visits.
+            val (from, to) = earlyTypeBindings.unzip
+            new TreeTypeMap(typeMap = _.subst(from, to)).transform(body1)
         val body1c = body1b.changeNonLocalOwners(ctx.owner)
         // The "without level 0 splices" assumption above doesn't always hold:
         // a derivation macro can build a quote wrapping a class whose OWN
@@ -418,7 +421,9 @@ object Splicer {
           Console.err.println(s"[quoteTypeBindings] body2=${body2.show} typeBindings=${typeBindings.map((s, t) => s"$s(${System.identityHashCode(s)})->${t.show}")} fullEnvKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
         val body3 =
           if typeBindings.isEmpty then body2
-          else new TreeTypeMap(typeMap = tp => resolveDependentType(tp.subst(typeBindings.map(_._1), typeBindings.map(_._2)))).transform(body2)
+          else
+            val (from, to) = typeBindings.unzip
+            new TreeTypeMap(typeMap = tp => resolveDependentType(tp.subst(from, to))).transform(body2)
         if Interpreter.debugEnabled then
           Console.err.println(s"[quoteBody3] body2.show=${body2.show} body3.show=${body3.show} body3.tpe=${body3.tpe.show}")
         new ExprImpl(Inlined(EmptyTree, Nil, body3.changeNonLocalOwners(ctx.owner)).withSpan(body3.span), SpliceScope.getCurrent)
@@ -435,7 +440,8 @@ object Splicer {
         val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList
         // Also path-dependent types (`init.Underlying`, with `init` an
         // interpreted value): see `Interpreter#resolveDependentType`.
-        val quoted1 = new TreeTypeMap(typeMap = tp => resolveDependentType(tp.subst(typeBindings.map(_._1), typeBindings.map(_._2)))).transform(quoted)
+        val (from, to) = typeBindings.unzip
+        val quoted1 = new TreeTypeMap(typeMap = tp => resolveDependentType(tp.subst(from, to))).transform(quoted)
         new TypeImpl(quoted1.changeNonLocalOwners(ctx.owner), SpliceScope.getCurrent)
 
       case _ =>
