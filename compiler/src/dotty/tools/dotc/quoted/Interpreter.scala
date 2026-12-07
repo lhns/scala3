@@ -2617,6 +2617,39 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
           Some(found)
         catch case _: Throwable => None
 
+  /** Stdlib/JDK traits a host value can be tested against with the interpreter's own
+   *  `isInstanceOf` (no reflection on interfaces needed, so it holds natively too).
+   */
+  private val hostTraitTests: Map[String, Object => Boolean] = Map(
+    "scala.collection.IterableOnce" -> (_.isInstanceOf[scala.collection.IterableOnce[?]]),
+    "scala.collection.Iterator" -> (_.isInstanceOf[scala.collection.Iterator[?]]),
+    "scala.collection.Iterable" -> (_.isInstanceOf[scala.collection.Iterable[?]]),
+    "scala.collection.Seq" -> (_.isInstanceOf[scala.collection.Seq[?]]),
+    "scala.collection.IndexedSeq" -> (_.isInstanceOf[scala.collection.IndexedSeq[?]]),
+    "scala.collection.LinearSeq" -> (_.isInstanceOf[scala.collection.LinearSeq[?]]),
+    "scala.collection.Map" -> (_.isInstanceOf[scala.collection.Map[?, ?]]),
+    "scala.collection.Set" -> (_.isInstanceOf[scala.collection.Set[?]]),
+    "scala.collection.SortedMap" -> (_.isInstanceOf[scala.collection.SortedMap[?, ?]]),
+    "scala.collection.SortedSet" -> (_.isInstanceOf[scala.collection.SortedSet[?]]),
+    "scala.collection.immutable.Iterable" -> (_.isInstanceOf[scala.collection.immutable.Iterable[?]]),
+    "scala.collection.immutable.Seq" -> (_.isInstanceOf[scala.collection.immutable.Seq[?]]),
+    "scala.collection.immutable.IndexedSeq" -> (_.isInstanceOf[scala.collection.immutable.IndexedSeq[?]]),
+    "scala.collection.immutable.LinearSeq" -> (_.isInstanceOf[scala.collection.immutable.LinearSeq[?]]),
+    "scala.collection.immutable.Map" -> (_.isInstanceOf[scala.collection.immutable.Map[?, ?]]),
+    "scala.collection.immutable.Set" -> (_.isInstanceOf[scala.collection.immutable.Set[?]]),
+    "scala.collection.mutable.Iterable" -> (_.isInstanceOf[scala.collection.mutable.Iterable[?]]),
+    "scala.collection.mutable.Seq" -> (_.isInstanceOf[scala.collection.mutable.Seq[?]]),
+    "scala.collection.mutable.IndexedSeq" -> (_.isInstanceOf[scala.collection.mutable.IndexedSeq[?]]),
+    "scala.collection.mutable.Buffer" -> (_.isInstanceOf[scala.collection.mutable.Buffer[?]]),
+    "scala.collection.mutable.Map" -> (_.isInstanceOf[scala.collection.mutable.Map[?, ?]]),
+    "scala.collection.mutable.Set" -> (_.isInstanceOf[scala.collection.mutable.Set[?]]),
+    "java.lang.CharSequence" -> (_.isInstanceOf[CharSequence]),
+    "java.lang.Iterable" -> (_.isInstanceOf[java.lang.Iterable[?]]),
+    "java.util.Collection" -> (_.isInstanceOf[java.util.Collection[?]]),
+    "java.util.List" -> (_.isInstanceOf[java.util.List[?]]),
+    "java.util.Map" -> (_.isInstanceOf[java.util.Map[?, ?]]),
+  )
+
   /** `v` against `Array[T]` (`case xs: Array[AnyRef] =>`, `isInstanceOf[Array[Int]]`):
    *  a real host array, which is a JVM array here but a
    *  `scala.scalanative.runtime.XyzArray` when the interpreter itself runs as a
@@ -2753,6 +2786,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         // `FallibilityRefiner.run(plan) match { case p: Plan[..] => ..; case None => .. }`
         // took the `Plan` branch with `None`.
         else if isStdlibHostValue(v) && cls.exists && cls.isClass && !flatClassName(cls).startsWith("java.") && !flatClassName(cls).startsWith("scala.") then false
+        // A host value against a stdlib collection trait: `IterableOnceOps#foldLeft`'s
+        // `case seq: IndexedSeq[A] => foldl(seq, ..)` on a host `Iterator` (pprint's TPrint)
+        // then called `length` on it.
+        else if isStdlibHostValue(v) && hostTraitTests.contains(flatClassName(cls)) then hostTraitTests(flatClassName(cls))(v)
         else true
       if debugEnabled then
         Console.err.println(s"[matchesRuntimeType] v.getClass=${if v == null then "null" else v.getClass} tpe=${tpe.show} cls=$cls cls.exists=${cls.exists} cls.isClass=${cls.isClass} actual=$actual actual.exists=${actual.exists} baseClasses=${if actual.exists && actual.isClass then actual.asClass.baseClasses else Nil} result=$result")
@@ -4912,8 +4949,34 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
                 superFn.symbol.isConstructor && superFn.symbol.owner.is(Abstract) && superArgss.flatten.forall(_.isEmpty)
               case _ => false =>
           ModuleValue(fn.moduleClass)
+        // An object implementing an abstract member of its parent (fansi's `object Color extends
+        // ColorCategory(...) { val all = ... }`, read by `ColorCategory`'s own `lookupAttrTable`):
+        // the parent's separate instance would answer `null` for it. Build one instance of the
+        // module class itself, memoized for this expansion, running the parent constructor calls.
+        case Some(_) if implementsParentDeferred(fn.moduleClass) =>
+          val modCls = fn.moduleClass.asClass
+          moduleInstances.get(modCls) match
+            case Some(inst) => inst
+            case None =>
+              val created = InterpretedInstance(modCls, emptyEnv)
+              moduleInstances(modCls) = created
+              try interpretNewFromTree(modCls.primaryConstructor, Nil, modCls.typeRef, created)(using emptyEnv)
+              catch
+                case t: Throwable =>
+                  moduleInstances.remove(modCls)
+                  throw t
+              created
         case Some(parentTree) => interpretTree(parentTree)
         case None => ModuleValue(fn.moduleClass)
+    }
+
+  /** Module instances built by `interpretModuleAccess`, for this macro expansion. */
+  private val moduleInstances = mutable.HashMap.empty[Symbol, InterpretedInstance]
+
+  /** Whether the module class declares a member overriding an abstract member of a parent class. */
+  private def implementsParentDeferred(moduleClass: Symbol)(using Context): Boolean =
+    moduleClass.isClass && moduleClass.info.decls.exists { d =>
+      d.isTerm && !d.isConstructor && d.allOverriddenSymbols.exists(o => o.is(Deferred) && !o.owner.is(Trait))
     }
 
   /** `java.lang.Byte.TYPE`/etc: real JDK-native `Class<Byte>` constants for

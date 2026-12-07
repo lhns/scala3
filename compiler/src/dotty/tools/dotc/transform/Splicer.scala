@@ -503,7 +503,14 @@ object Splicer {
             // The same `Expr` can be spliced several times in one quote: give each use its own
             // copy of the definitions it contains (a shared `Bind`/`ValDef` symbol defined at
             // two places confuses later phases, e.g. PatternMatcher/LambdaLift).
-            transform(exprImpl.tree.changeNonLocalOwners(ctx.owner))
+            // An annotation's named argument (`@default(x, encoded = e)`, tapir's
+            // `Apply(_, List(t1, t2))` on `Symbol#annotations`) spliced as a positional
+            // argument: keeping the `NamedArg` makes the inline typer reorder it by name
+            // against the enclosing call (`Tuple2.apply` has no parameter `encoded`).
+            val spliced = exprImpl.tree match
+              case NamedArg(_, arg) => arg
+              case other => other
+            transform(spliced.changeNonLocalOwners(ctx.owner))
           case _ => super.transform(t)
       }
       resolver.transform(tree)
