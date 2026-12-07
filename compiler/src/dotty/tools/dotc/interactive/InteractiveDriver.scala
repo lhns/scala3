@@ -20,6 +20,7 @@ import config.*
 import core.*, core.Decorators.*
 import Contexts.*, Names.*, NameOps.*, Symbols.*, SymDenotations.*, Trees.*, Types.*
 import Denotations.staticRef
+import core.Comments.ContextDoc
 import classpath.*
 import reporting.*
 import util.*
@@ -176,6 +177,8 @@ class InteractiveDriver(
 
     val previousCtx = myCtx
     try {
+      // Docstrings of the previous run's source symbols: this run reads them again for its own.
+      myInitCtx.property(ContextDoc).foreach(_.dropSourceDefined()(using myInitCtx))
       val reporter =
         new StoreReporter(null) with UniqueMessagePositions with HideNonSensicalMessages
 

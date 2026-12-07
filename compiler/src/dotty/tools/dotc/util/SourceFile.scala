@@ -37,6 +37,10 @@ object WrappedSourceFile:
       case _ => sourceFile.atSpan(span)
 
   private def lookupMagicHeader(sourceFile: SourceFile)(using Context): MagicHeaderInfo =
+    // Without -Ymagic-offset-header there is nothing to look up. Caching `NoHeader` anyway kept
+    // every SourceFile ever positioned reachable from the ContextBase: in a presentation
+    // compiler, the full text of each edit, for the life of the driver.
+    if ctx.settings.YmagicOffsetHeader.value.isEmpty then return NoHeader
     val cache = ctx.base.magicHeaderCache
     cache.lookup(sourceFile) match
       case null =>

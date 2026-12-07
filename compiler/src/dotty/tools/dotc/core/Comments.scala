@@ -38,6 +38,20 @@ object Comments {
 
     def addDocstring(sym: Symbol, doc: Option[Comment]): Unit =
       doc.foreach(d => _docstrings.update(sym, d))
+
+    /** Drops the docstrings of symbols defined in source files rather than class or TASTy files.
+     *  An interactive driver keeps one `ContextDocstrings` for all its runs and re-reads the
+     *  comments of every source it compiles, each time for new symbols: without this, every
+     *  run's symbols (and through them their trees) stayed reachable from here. */
+    def dropSourceDefined()(using Context): Unit =
+      val stale = _docstrings.keysIterator.filter { sym =>
+        try
+          val file = sym.associatedFile
+          file == null || !file.ext.isScalaBinary
+        catch case scala.util.control.NonFatal(_) => true
+      }.toList
+      stale.foreach(_docstrings.remove)
+      templateExpander.dropSourceDefined()
   }
 
   /**
@@ -192,6 +206,16 @@ object Comments {
       searchList.iterator.map(x => cookedDocComment(x)).find(_ != "")
 
     private val cookedDocComments = MutableSymbolMap[String]()
+
+    /** See `ContextDocstrings.dropSourceDefined`. */
+    private[Comments] def dropSourceDefined()(using Context): Unit =
+      def sourceDefined(sym: Symbol) =
+        try
+          val file = sym.associatedFile
+          file == null || !file.ext.isScalaBinary
+        catch case scala.util.control.NonFatal(_) => true
+      cookedDocComments.keysIterator.filter(sourceDefined).toList.foreach(cookedDocComments.remove)
+      defs.keys.filter(sourceDefined).toList.foreach(defs.remove)
 
     /** The raw doc comment of symbol `sym`, minus usecase and define sections, augmented by
      *  missing sections of an inherited doc comment.
