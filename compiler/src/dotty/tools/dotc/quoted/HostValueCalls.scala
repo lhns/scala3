@@ -117,6 +117,84 @@ object HostValueCalls:
       case (sb: java.lang.StringBuffer) :: Nil => Some(new String(sb))
       case _ => None
 
+  private def num(o: Object): Number = o match
+    case n: Number => n
+    case c: Character => Integer.valueOf(c.charValue.toInt)
+  private def dbl(o: Object): Double = num(o).doubleValue
+  private def flt(o: Object): Float = num(o).floatValue
+  private def lng(o: Object): Long = num(o).longValue
+
+  /** `java.lang.Math.<name>` with the declared parameter types `params` (`"Int"`, `"Long"`,
+   *  `"Float"`, `"Double"`): picks the overload the call site resolved to. */
+  def math(name: String, params: List[String], args: List[Object]): Option[Object] =
+    def d(r: Double): Object = java.lang.Double.valueOf(r)
+    def f(r: Float): Object = java.lang.Float.valueOf(r)
+    def l(r: Long): Object = java.lang.Long.valueOf(r)
+    def i(r: Int): Object = Integer.valueOf(r)
+    (name, params, args) match
+      case ("abs", List("Int"), a :: Nil) => Some(i(Math.abs(int(a))))
+      case ("abs", List("Long"), a :: Nil) => Some(l(Math.abs(lng(a))))
+      case ("abs", List("Float"), a :: Nil) => Some(f(Math.abs(flt(a))))
+      case ("abs", List("Double"), a :: Nil) => Some(d(Math.abs(dbl(a))))
+      case ("max", List("Int", _), a :: b :: Nil) => Some(i(Math.max(int(a), int(b))))
+      case ("max", List("Long", _), a :: b :: Nil) => Some(l(Math.max(lng(a), lng(b))))
+      case ("max", List("Float", _), a :: b :: Nil) => Some(f(Math.max(flt(a), flt(b))))
+      case ("max", List("Double", _), a :: b :: Nil) => Some(d(Math.max(dbl(a), dbl(b))))
+      case ("min", List("Int", _), a :: b :: Nil) => Some(i(Math.min(int(a), int(b))))
+      case ("min", List("Long", _), a :: b :: Nil) => Some(l(Math.min(lng(a), lng(b))))
+      case ("min", List("Float", _), a :: b :: Nil) => Some(f(Math.min(flt(a), flt(b))))
+      case ("min", List("Double", _), a :: b :: Nil) => Some(d(Math.min(dbl(a), dbl(b))))
+      case ("round", List("Float"), a :: Nil) => Some(i(Math.round(flt(a))))
+      case ("round", List("Double"), a :: Nil) => Some(l(Math.round(dbl(a))))
+      case ("signum", List("Float"), a :: Nil) => Some(f(Math.signum(flt(a))))
+      case ("signum", List("Double"), a :: Nil) => Some(d(Math.signum(dbl(a))))
+      case ("floorDiv", List("Int", "Int"), a :: b :: Nil) => Some(i(Math.floorDiv(int(a), int(b))))
+      case ("floorDiv", List("Long", _), a :: b :: Nil) => Some(l(Math.floorDiv(lng(a), lng(b))))
+      case ("floorMod", List("Int", "Int"), a :: b :: Nil) => Some(i(Math.floorMod(int(a), int(b))))
+      case ("floorMod", List("Long", "Long"), a :: b :: Nil) => Some(l(Math.floorMod(lng(a), lng(b))))
+      case ("floorMod", List("Long", "Int"), a :: b :: Nil) => Some(i(Math.floorMod(lng(a), int(b))))
+      case ("addExact", List("Int", _), a :: b :: Nil) => Some(i(Math.addExact(int(a), int(b))))
+      case ("addExact", List("Long", _), a :: b :: Nil) => Some(l(Math.addExact(lng(a), lng(b))))
+      case ("multiplyExact", List("Int", "Int"), a :: b :: Nil) => Some(i(Math.multiplyExact(int(a), int(b))))
+      case ("multiplyExact", List("Long", _), a :: b :: Nil) => Some(l(Math.multiplyExact(lng(a), lng(b))))
+      case ("subtractExact", List("Int", _), a :: b :: Nil) => Some(i(Math.subtractExact(int(a), int(b))))
+      case ("subtractExact", List("Long", _), a :: b :: Nil) => Some(l(Math.subtractExact(lng(a), lng(b))))
+      case ("toIntExact", _, a :: Nil) => Some(i(Math.toIntExact(lng(a))))
+      case ("random", Nil, Nil) => Some(d(Math.random()))
+      case ("pow", _, a :: b :: Nil) => Some(d(Math.pow(dbl(a), dbl(b))))
+      case ("atan2", _, a :: b :: Nil) => Some(d(Math.atan2(dbl(a), dbl(b))))
+      case ("hypot", _, a :: b :: Nil) => Some(d(Math.hypot(dbl(a), dbl(b))))
+      case ("IEEEremainder", _, a :: b :: Nil) => Some(d(Math.IEEEremainder(dbl(a), dbl(b))))
+      case ("copySign", List("Double", _), a :: b :: Nil) => Some(d(Math.copySign(dbl(a), dbl(b))))
+      case (n, List("Double"), a :: Nil) =>
+        val x = dbl(a)
+        val r: Option[Double] = n match
+          case "sqrt" => Some(Math.sqrt(x))
+          case "cbrt" => Some(Math.cbrt(x))
+          case "floor" => Some(Math.floor(x))
+          case "ceil" => Some(Math.ceil(x))
+          case "rint" => Some(Math.rint(x))
+          case "exp" => Some(Math.exp(x))
+          case "expm1" => Some(Math.expm1(x))
+          case "log" => Some(Math.log(x))
+          case "log10" => Some(Math.log10(x))
+          case "log1p" => Some(Math.log1p(x))
+          case "sin" => Some(Math.sin(x))
+          case "cos" => Some(Math.cos(x))
+          case "tan" => Some(Math.tan(x))
+          case "asin" => Some(Math.asin(x))
+          case "acos" => Some(Math.acos(x))
+          case "atan" => Some(Math.atan(x))
+          case "sinh" => Some(Math.sinh(x))
+          case "cosh" => Some(Math.cosh(x))
+          case "tanh" => Some(Math.tanh(x))
+          case "toRadians" => Some(Math.toRadians(x))
+          case "toDegrees" => Some(Math.toDegrees(x))
+          case "ulp" => Some(Math.ulp(x))
+          case _ => None
+        r.map(d)
+      case _ => None
+
   /** `x.toByte`/`toShort`/`toChar`/`toInt`/`toLong`/`toFloat`/`toDouble` on any boxed numeric or `Char`. */
   def numericConversion(x: Object, name: String): Option[Object] =
     val n: Number | Null = x match
