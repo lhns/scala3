@@ -2,6 +2,7 @@ package dotty.tools
 package dotc
 package typer
 
+import backend.sjs.JSDefinitions
 import core.*
 import ast.{TreeTypeMap, untpd, tpd}
 import util.Spans.*
@@ -735,10 +736,8 @@ trait ImplicitRunInfo:
             // `A | Unit` to `js.UndefOrOps[A]`. To keep this conversion in scope
             // in Scala 3, where we re-interpret `js.|` as a real union, we inject
             // it in the scope of `Unit`.
-            //
-            // Moot in this build: Scala.js's `backend.sjs` is excluded from this
-            // reduced source set (see docs/findings.md's "frontend-only smoke test"
-            // scoping), so `ctx.settings.scalajs.value` can never be true here.
+            if t.isRef(defn.UnitClass) && ctx.settings.scalajs.value then
+              companions += JSDefinitions.jsdefn.UnionOpsModuleRef
 
             if sym.isClass then
               for p <- t.parents do companions ++= iscopeRefs(p)

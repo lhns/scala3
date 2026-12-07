@@ -2,6 +2,7 @@ package dotty.tools
 package dotc
 package typer
 
+import backend.sjs.JSDefinitions
 import core.*
 import Contexts.*, Types.*, Symbols.*, Names.*, Decorators.*, ProtoTypes.*
 import Flags.*, SymDenotations.*
@@ -62,11 +63,8 @@ trait ImportSuggestions:
         else !root.name.is(FlatName)
           && !root.name.lastPart.contains('$')
           && root.is(ModuleVal, butNot = JavaDefined)
-          // The implicits in `scalajs.js.|` are implementation details and shouldn't be
-          // suggested -- moot in this build (Scala.js's `backend.sjs` is excluded from this
-          // reduced source set, see docs/findings.md's "frontend-only smoke test" scoping),
-          // so this can never be a JS pseudo-union symbol.
-          && true
+          // The implicits in `scalajs.js.|` are implementation details and shouldn't be suggested
+          && !(root.name == nme.raw.BAR && ctx.settings.scalajs.value && root == JSDefinitions.jsdefn.PseudoUnionModule)
       }
 
     def nestedRoots(site: Type, parentSymbols: Set[Symbol])(using Context): List[Symbol] =

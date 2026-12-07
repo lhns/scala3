@@ -18,6 +18,7 @@ import Phases.*
 import ast.tpd.Literal
 import transform.Mixin
 
+import dotty.tools.dotc.transform.sjs.JSSymUtils.sjsNeedsField
 
 import scala.annotation.tailrec
 
@@ -302,13 +303,9 @@ class SymUtils:
      *
      *  This is the case if all of the following are true:
      *
-     *  - it is a `final val`, and
-     *  - its result type is a `ConstantType`.
-     *
-     *  (Upstream also excludes symbols that need an explicit field because of
-     *  Scala.js semantics, `JSSymUtils.sjsNeedsField` -- moot here, `transform.sjs`
-     *  is excluded from this reduced source set, see docs/findings.md's
-     *  "frontend-only smoke test" scoping.)
+     *  - it is a `final val`,
+     *  - its result type is a `ConstantType`, and
+     *  - it does not need an explicit field because of Scala.js semantics (see `JSSymUtils.sjsNeedsField`).
      *
      *  Constant expression final vals do not need an explicit field to store
      *  their value. See the Memoize-Mixin-Constructors phase trio.
@@ -316,7 +313,7 @@ class SymUtils:
     def isConstExprFinalVal(using Context): Boolean =
       atPhaseNoLater(erasurePhase) {
         self.is(Final) && !self.isMutableVarOrAccessor && self.info.resultType.isInstanceOf[ConstantType]
-      }
+      } && !self.sjsNeedsField
 
     /** The `ConstantType` of a val known to be `isConstrExprFinalVal`.
      *

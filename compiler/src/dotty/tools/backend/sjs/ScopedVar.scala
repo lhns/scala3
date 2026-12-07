@@ -11,7 +11,7 @@ final class ScopedVar[A <: AnyRef] private (init: A | Null, internal: Boolean) {
   def get: A =
     val v = value
     assert(v != null, "Trying to read a ScopedVar that is not set in the current scope")
-    v
+    v.nn
 
   def :=(newValue: A): Assignment[A] = new Assignment(this, newValue)
 

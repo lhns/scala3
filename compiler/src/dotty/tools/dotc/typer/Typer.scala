@@ -2,6 +2,7 @@ package dotty.tools
 package dotc
 package typer
 
+import backend.sjs.JSDefinitions
 import core.*
 import ast.*
 import Trees.*
@@ -365,10 +366,8 @@ class Typer(@constructorOnly nestingLevel: Int = 0) extends Namer
                     mbr.matchesImportBound(if mbr.symbol.is(Given) then imp.givenBound else imp.wildcardBound)
                   }
                 else accessibleDenot
-              // Scala.js's `backend.sjs` is excluded from this reduced source set (see
-              // docs/findings.md's "frontend-only smoke test" scoping), so this can never
-              // be a JS pseudo-union symbol.
-              def isScalaJsPseudoUnion = false
+              def isScalaJsPseudoUnion =
+                denot.name == tpnme.raw.BAR && ctx.settings.scalajs.value && denot.symbol == JSDefinitions.jsdefn.PseudoUnionClass
               // Just like Scala2Unpickler reinterprets Scala.js pseudo-unions
               // as real union types, we want references to `A | B` in sources
               // to be typed as a real union even if `js.|` has been imported,

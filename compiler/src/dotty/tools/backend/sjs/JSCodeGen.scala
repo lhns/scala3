@@ -305,7 +305,9 @@ class JSCodeGen()(using genCtx: Context) {
        * without argument, which is not deterministic.
        */
       def caseInsensitiveNameOf(classDef: js.ClassDef): String =
-        classDef.name.name.nameString.toLowerCase(java.util.Locale.ENGLISH)
+        // javalib-native has no java.util.Locale. Class names are ASCII, and Scala Native's toLowerCase does
+        // not depend on the OS locale, so this is just as deterministic.
+        classDef.name.name.nameString.toLowerCase
 
       val generatedCaseInsensitiveNames =
         generatedClasses.map(caseInsensitiveNameOf).toSet

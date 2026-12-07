@@ -173,7 +173,8 @@ class JUnitBootstrappers extends MiniPhase {
       genNewInstance(classSym, testClass)
     )
 
-    sbt.APIUtils.registerDummyClass(classSym)
+    // Upstream calls `sbt.APIUtils.registerDummyClass(classSym)` here, which only feeds
+    // zinc's API extraction; `sbt.ExtractAPI`/`APIUtils` are not part of this build.
 
     ClassDef(classSym, constr, defs)
   }
