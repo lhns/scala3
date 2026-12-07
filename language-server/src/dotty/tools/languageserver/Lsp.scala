@@ -1,0 +1,956 @@
+package dotty.tools
+package languageserver
+
+import com.github.plokhotnyuk.jsoniter_scala.core._
+
+/** Hand-rolled LSP/JSON-RPC wire model + jsoniter-scala codecs -- no lsp4j,
+ *  no Gson, no reflection anywhere (not even jsoniter-scala's own
+ *  `JsonCodecMaker` macro derivation, which would need this project's own
+ *  macro interpreter -- patches/scala3-0001 -- to expand a third-party
+ *  compile-time macro it was never built to handle). Every codec below is
+ *  a plain method calling jsoniter-scala-core's low-level `JsonReader`/
+ *  `JsonWriter` API directly, compiled like any other Scala code.
+ *
+ *  Deliberately minimal: each params type only has the fields
+ *  `DottyLanguageServer` actually reads; unknown JSON object keys are
+ *  always skipped (see `skipRestOfObject`), so a real editor's much richer
+ *  `initialize` capabilities (the payload that silently broke Gson in
+ *  this project's own AOT-compiled binary, see docs/findings.md) never
+ *  gets modeled or parsed at all -- there is no reflection path left for
+ *  it to break.
+ */
+object Lsp {
+
+  // -- Common shapes -------------------------------------------------------
+
+  final case class Position(line: Int, character: Int)
+  final case class Range(start: Position, end: Position)
+  final case class Location(uri: String, range: Range)
+  final case class TextDocumentIdentifier(uri: String)
+  final case class TextDocumentItem(uri: String, text: String)
+  final case class TextDocumentPositionParams(textDocument: TextDocumentIdentifier, position: Position)
+  final case class MarkupContent(kind: String, value: String)
+
+  // -- Incoming (client -> server) request/notification params ------------
+
+  final case class InitializeParams(rootUri: String)
+  final case class DidOpenTextDocumentParams(textDocument: TextDocumentItem)
+  final case class TextDocumentContentChangeEvent(range: Option[Range], text: String)
+  final case class DidChangeTextDocumentParams(textDocument: TextDocumentIdentifier, contentChanges: List[TextDocumentContentChangeEvent])
+  final case class DidCloseTextDocumentParams(textDocument: TextDocumentIdentifier)
+  final case class ReferenceContext(includeDeclaration: Boolean)
+  final case class ReferenceParams(textDocument: TextDocumentIdentifier, position: Position, context: ReferenceContext)
+  final case class RenameParams(textDocument: TextDocumentIdentifier, position: Position, newName: String)
+  final case class DocumentSymbolParams(textDocument: TextDocumentIdentifier)
+  final case class WorkspaceSymbolParams(query: String)
+
+  // -- Outgoing (server -> client) result/notification payloads -----------
+
+  final case class CompletionOptions(triggerCharacters: List[String])
+  final case class SignatureHelpOptions(triggerCharacters: List[String])
+  final case class ServerCapabilities(
+    textDocumentSync: Int,
+    documentHighlightProvider: Boolean,
+    documentSymbolProvider: Boolean,
+    definitionProvider: Boolean,
+    renameProvider: Boolean,
+    hoverProvider: Boolean,
+    workspaceSymbolProvider: Boolean,
+    referencesProvider: Boolean,
+    implementationProvider: Boolean,
+    completionProvider: CompletionOptions,
+    signatureHelpProvider: SignatureHelpOptions)
+  final case class InitializeResult(capabilities: ServerCapabilities)
+
+  final case class CompletionItem(
+    label: String,
+    kind: Option[Int],
+    detail: Option[String],
+    documentation: Option[MarkupContent],
+    deprecated: Boolean,
+    sortText: Option[String] = None,
+    filterText: Option[String] = None,
+    insertText: Option[String] = None,
+    insertTextFormat: Option[Int] = None,
+    textEdit: Option[TextEdit] = None,
+    additionalTextEdits: List[TextEdit] = Nil
+  )
+  final case class CompletionList(isIncomplete: Boolean, items: List[CompletionItem])
+  final case class TextEdit(range: Range, newText: String)
+  final case class WorkspaceEdit(changes: Map[String, List[TextEdit]])
+  final case class DocumentHighlight(range: Range, kind: Int)
+  final case class Hover(contents: MarkupContent)
+  final case class SymbolInformation(name: String, kind: Int, location: Location, containerName: Option[String])
+  final case class ParameterInformation(label: String, documentation: Option[MarkupContent])
+  final case class SignatureInformation(label: String, documentation: Option[MarkupContent], parameters: List[ParameterInformation])
+  final case class SignatureHelp(signatures: List[SignatureInformation], activeParameter: Int, activeSignature: Int)
+  final case class Diagnostic(range: Range, message: String, severity: Int, source: String, code: String)
+  final case class PublishDiagnosticsParams(uri: String, diagnostics: List[Diagnostic])
+  /** `window/showMessage`'s `type`: 1 = Error, 2 = Warning, 3 = Info, 4 = Log. */
+  final case class ShowMessageParams(`type`: Int, message: String)
+
+  // -- .dotty-ide.json (replaces config.ProjectConfig + Jackson) -----------
+
+  final case class ProjectConfig(
+    id: String,
+    compilerVersion: String,
+    compilerArguments: List[String],
+    sourceDirectories: List[String],
+    dependencyClasspath: List[String],
+    classDirectory: String,
+    projectDependencies: List[String])
+
+  // -- JSON-RPC envelopes ---------------------------------------------------
+
+  /** A decoded incoming message. `idRaw == null` means it's a notification
+   *  (no response expected); otherwise it's a request and `idRaw` holds the
+   *  exact raw JSON bytes of `id`, echoed back verbatim in the response --
+   *  we never need to know if it's a number or a string. */
+  final case class IncomingEnvelope(method: String, idRaw: Array[Byte], paramsRaw: Array[Byte])
+
+  // ==========================================================================
+  // Codecs -- one hand-written JsonValueCodec per type above, no macros.
+  // ==========================================================================
+
+  /** Skips whatever key/value pairs remain in the current JSON object --
+   *  every decode loop below falls back to this for keys it doesn't model,
+   *  which is how a rich real-editor payload with dozens of extra fields
+   *  (capabilities, clientInfo, workspaceFolders, ...) is safely ignored
+   *  without ever being parsed into a type at all. */
+  private def skipVal(in: JsonReader): Unit = in.skip()
+
+  given positionCodec: JsonValueCodec[Position] = new JsonValueCodec[Position] {
+    def nullValue: Position = null
+    def decodeValue(in: JsonReader, default: Position): Position =
+      if (in.isNextToken('{')) {
+        var line = 0
+        var character = 0
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "line" => line = in.readInt()
+              case "character" => character = in.readInt()
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        Position(line, character)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: Position, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("line"); out.writeVal(x.line)
+      out.writeNonEscapedAsciiKey("character"); out.writeVal(x.character)
+      out.writeObjectEnd()
+    }
+  }
+
+  given rangeCodec: JsonValueCodec[Range] = new JsonValueCodec[Range] {
+    def nullValue: Range = null
+    def decodeValue(in: JsonReader, default: Range): Range =
+      if (in.isNextToken('{')) {
+        var start: Position = null
+        var end: Position = null
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "start" => start = positionCodec.decodeValue(in, null)
+              case "end" => end = positionCodec.decodeValue(in, null)
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        Range(start, end)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: Range, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("start"); positionCodec.encodeValue(x.start, out)
+      out.writeNonEscapedAsciiKey("end"); positionCodec.encodeValue(x.end, out)
+      out.writeObjectEnd()
+    }
+  }
+
+  given locationCodec: JsonValueCodec[Location] = new JsonValueCodec[Location] {
+    def nullValue: Location = null
+    def decodeValue(in: JsonReader, default: Location): Location =
+      if (in.isNextToken('{')) {
+        var uri: String = null
+        var range: Range = null
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "uri" => uri = in.readString(null)
+              case "range" => range = rangeCodec.decodeValue(in, null)
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        Location(uri, range)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: Location, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("uri"); out.writeVal(x.uri)
+      out.writeNonEscapedAsciiKey("range"); rangeCodec.encodeValue(x.range, out)
+      out.writeObjectEnd()
+    }
+  }
+
+  given textDocumentIdentifierCodec: JsonValueCodec[TextDocumentIdentifier] = new JsonValueCodec[TextDocumentIdentifier] {
+    def nullValue: TextDocumentIdentifier = null
+    def decodeValue(in: JsonReader, default: TextDocumentIdentifier): TextDocumentIdentifier =
+      if (in.isNextToken('{')) {
+        var uri: String = null
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "uri" => uri = in.readString(null)
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        TextDocumentIdentifier(uri)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: TextDocumentIdentifier, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("uri"); out.writeVal(x.uri)
+      out.writeObjectEnd()
+    }
+  }
+
+  given textDocumentItemCodec: JsonValueCodec[TextDocumentItem] = new JsonValueCodec[TextDocumentItem] {
+    def nullValue: TextDocumentItem = null
+    def decodeValue(in: JsonReader, default: TextDocumentItem): TextDocumentItem =
+      if (in.isNextToken('{')) {
+        var uri: String = null
+        var text: String = null
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "uri" => uri = in.readString(null)
+              case "text" => text = in.readString(null)
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        TextDocumentItem(uri, text)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: TextDocumentItem, out: JsonWriter): Unit = ???
+  }
+
+  given textDocumentPositionParamsCodec: JsonValueCodec[TextDocumentPositionParams] = new JsonValueCodec[TextDocumentPositionParams] {
+    def nullValue: TextDocumentPositionParams = null
+    def decodeValue(in: JsonReader, default: TextDocumentPositionParams): TextDocumentPositionParams =
+      if (in.isNextToken('{')) {
+        var textDocument: TextDocumentIdentifier = null
+        var position: Position = null
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "textDocument" => textDocument = textDocumentIdentifierCodec.decodeValue(in, null)
+              case "position" => position = positionCodec.decodeValue(in, null)
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        TextDocumentPositionParams(textDocument, position)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: TextDocumentPositionParams, out: JsonWriter): Unit = ???
+  }
+
+  given markupContentCodec: JsonValueCodec[MarkupContent] = new JsonValueCodec[MarkupContent] {
+    def nullValue: MarkupContent = null
+    def decodeValue(in: JsonReader, default: MarkupContent): MarkupContent = ??? // never decoded, only encoded
+    def encodeValue(x: MarkupContent, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("kind"); out.writeVal(x.kind)
+      out.writeNonEscapedAsciiKey("value"); out.writeVal(x.value)
+      out.writeObjectEnd()
+    }
+  }
+
+  private def encodeOptionalMarkupContent(x: Option[MarkupContent], out: JsonWriter): Unit = x match {
+    case Some(m) => markupContentCodec.encodeValue(m, out)
+    case None => out.writeNull()
+  }
+
+  given initializeParamsCodec: JsonValueCodec[InitializeParams] = new JsonValueCodec[InitializeParams] {
+    def nullValue: InitializeParams = null
+    def decodeValue(in: JsonReader, default: InitializeParams): InitializeParams =
+      if (in.isNextToken('{')) {
+        var rootUri: String = null
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              // jsoniter rejects JSON null when the default is null; clients
+              // (e.g. neovim without a root dir) send `"rootUri": null`.
+              case "rootUri" => rootUri = Option(in.readString("")).filter(_.nonEmpty).orNull
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        InitializeParams(rootUri)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: InitializeParams, out: JsonWriter): Unit = ???
+  }
+
+  given didOpenTextDocumentParamsCodec: JsonValueCodec[DidOpenTextDocumentParams] = new JsonValueCodec[DidOpenTextDocumentParams] {
+    def nullValue: DidOpenTextDocumentParams = null
+    def decodeValue(in: JsonReader, default: DidOpenTextDocumentParams): DidOpenTextDocumentParams =
+      if (in.isNextToken('{')) {
+        var textDocument: TextDocumentItem = null
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "textDocument" => textDocument = textDocumentItemCodec.decodeValue(in, null)
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        DidOpenTextDocumentParams(textDocument)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: DidOpenTextDocumentParams, out: JsonWriter): Unit = ???
+  }
+
+  given textDocumentContentChangeEventCodec: JsonValueCodec[TextDocumentContentChangeEvent] = new JsonValueCodec[TextDocumentContentChangeEvent] {
+    def nullValue: TextDocumentContentChangeEvent = null
+    def decodeValue(in: JsonReader, default: TextDocumentContentChangeEvent): TextDocumentContentChangeEvent =
+      if (in.isNextToken('{')) {
+        var range: Range = null
+        var text: String = null
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "range" => range = rangeCodec.decodeValue(in, null)
+              case "text" => text = in.readString(null)
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        TextDocumentContentChangeEvent(Option(range), text)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: TextDocumentContentChangeEvent, out: JsonWriter): Unit = ???
+  }
+
+  given didChangeTextDocumentParamsCodec: JsonValueCodec[DidChangeTextDocumentParams] = new JsonValueCodec[DidChangeTextDocumentParams] {
+    def nullValue: DidChangeTextDocumentParams = null
+    def decodeValue(in: JsonReader, default: DidChangeTextDocumentParams): DidChangeTextDocumentParams =
+      if (in.isNextToken('{')) {
+        var textDocument: TextDocumentIdentifier = null
+        var contentChanges: List[TextDocumentContentChangeEvent] = Nil
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "textDocument" => textDocument = textDocumentIdentifierCodec.decodeValue(in, null)
+              case "contentChanges" => contentChanges = decodeList(in, textDocumentContentChangeEventCodec)
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        DidChangeTextDocumentParams(textDocument, contentChanges)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: DidChangeTextDocumentParams, out: JsonWriter): Unit = ???
+  }
+
+  given didCloseTextDocumentParamsCodec: JsonValueCodec[DidCloseTextDocumentParams] = new JsonValueCodec[DidCloseTextDocumentParams] {
+    def nullValue: DidCloseTextDocumentParams = null
+    def decodeValue(in: JsonReader, default: DidCloseTextDocumentParams): DidCloseTextDocumentParams =
+      if (in.isNextToken('{')) {
+        var textDocument: TextDocumentIdentifier = null
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "textDocument" => textDocument = textDocumentIdentifierCodec.decodeValue(in, null)
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        DidCloseTextDocumentParams(textDocument)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: DidCloseTextDocumentParams, out: JsonWriter): Unit = ???
+  }
+
+  given referenceContextCodec: JsonValueCodec[ReferenceContext] = new JsonValueCodec[ReferenceContext] {
+    def nullValue: ReferenceContext = null
+    def decodeValue(in: JsonReader, default: ReferenceContext): ReferenceContext =
+      if (in.isNextToken('{')) {
+        var includeDeclaration = false
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "includeDeclaration" => includeDeclaration = in.readBoolean()
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        ReferenceContext(includeDeclaration)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: ReferenceContext, out: JsonWriter): Unit = ???
+  }
+
+  given referenceParamsCodec: JsonValueCodec[ReferenceParams] = new JsonValueCodec[ReferenceParams] {
+    def nullValue: ReferenceParams = null
+    def decodeValue(in: JsonReader, default: ReferenceParams): ReferenceParams =
+      if (in.isNextToken('{')) {
+        var textDocument: TextDocumentIdentifier = null
+        var position: Position = null
+        var context: ReferenceContext = ReferenceContext(false)
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "textDocument" => textDocument = textDocumentIdentifierCodec.decodeValue(in, null)
+              case "position" => position = positionCodec.decodeValue(in, null)
+              case "context" => context = referenceContextCodec.decodeValue(in, ReferenceContext(false))
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        ReferenceParams(textDocument, position, context)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: ReferenceParams, out: JsonWriter): Unit = ???
+  }
+
+  given renameParamsCodec: JsonValueCodec[RenameParams] = new JsonValueCodec[RenameParams] {
+    def nullValue: RenameParams = null
+    def decodeValue(in: JsonReader, default: RenameParams): RenameParams =
+      if (in.isNextToken('{')) {
+        var textDocument: TextDocumentIdentifier = null
+        var position: Position = null
+        var newName: String = null
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "textDocument" => textDocument = textDocumentIdentifierCodec.decodeValue(in, null)
+              case "position" => position = positionCodec.decodeValue(in, null)
+              case "newName" => newName = in.readString(null)
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        RenameParams(textDocument, position, newName)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: RenameParams, out: JsonWriter): Unit = ???
+  }
+
+  given documentSymbolParamsCodec: JsonValueCodec[DocumentSymbolParams] = new JsonValueCodec[DocumentSymbolParams] {
+    def nullValue: DocumentSymbolParams = null
+    def decodeValue(in: JsonReader, default: DocumentSymbolParams): DocumentSymbolParams =
+      if (in.isNextToken('{')) {
+        var textDocument: TextDocumentIdentifier = null
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "textDocument" => textDocument = textDocumentIdentifierCodec.decodeValue(in, null)
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        DocumentSymbolParams(textDocument)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: DocumentSymbolParams, out: JsonWriter): Unit = ???
+  }
+
+  given workspaceSymbolParamsCodec: JsonValueCodec[WorkspaceSymbolParams] = new JsonValueCodec[WorkspaceSymbolParams] {
+    def nullValue: WorkspaceSymbolParams = null
+    def decodeValue(in: JsonReader, default: WorkspaceSymbolParams): WorkspaceSymbolParams =
+      if (in.isNextToken('{')) {
+        var query: String = null
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "query" => query = in.readString(null)
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        WorkspaceSymbolParams(query)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: WorkspaceSymbolParams, out: JsonWriter): Unit = ???
+  }
+
+  // -- Outgoing codecs (encode only) ---------------------------------------
+
+  given completionOptionsCodec: JsonValueCodec[CompletionOptions] = new JsonValueCodec[CompletionOptions] {
+    def nullValue: CompletionOptions = null
+    def decodeValue(in: JsonReader, default: CompletionOptions): CompletionOptions = ???
+    def encodeValue(x: CompletionOptions, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("resolveProvider"); out.writeVal(false)
+      out.writeNonEscapedAsciiKey("triggerCharacters"); encodeStringList(x.triggerCharacters, out)
+      out.writeObjectEnd()
+    }
+  }
+
+  given signatureHelpOptionsCodec: JsonValueCodec[SignatureHelpOptions] = new JsonValueCodec[SignatureHelpOptions] {
+    def nullValue: SignatureHelpOptions = null
+    def decodeValue(in: JsonReader, default: SignatureHelpOptions): SignatureHelpOptions = ???
+    def encodeValue(x: SignatureHelpOptions, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("triggerCharacters"); encodeStringList(x.triggerCharacters, out)
+      out.writeObjectEnd()
+    }
+  }
+
+  given serverCapabilitiesCodec: JsonValueCodec[ServerCapabilities] = new JsonValueCodec[ServerCapabilities] {
+    def nullValue: ServerCapabilities = null
+    def decodeValue(in: JsonReader, default: ServerCapabilities): ServerCapabilities = ???
+    def encodeValue(x: ServerCapabilities, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("textDocumentSync"); out.writeVal(x.textDocumentSync)
+      out.writeNonEscapedAsciiKey("documentHighlightProvider"); out.writeVal(x.documentHighlightProvider)
+      out.writeNonEscapedAsciiKey("documentSymbolProvider"); out.writeVal(x.documentSymbolProvider)
+      out.writeNonEscapedAsciiKey("definitionProvider"); out.writeVal(x.definitionProvider)
+      out.writeNonEscapedAsciiKey("renameProvider"); out.writeVal(x.renameProvider)
+      out.writeNonEscapedAsciiKey("hoverProvider"); out.writeVal(x.hoverProvider)
+      out.writeNonEscapedAsciiKey("workspaceSymbolProvider"); out.writeVal(x.workspaceSymbolProvider)
+      out.writeNonEscapedAsciiKey("referencesProvider"); out.writeVal(x.referencesProvider)
+      out.writeNonEscapedAsciiKey("implementationProvider"); out.writeVal(x.implementationProvider)
+      out.writeNonEscapedAsciiKey("completionProvider"); completionOptionsCodec.encodeValue(x.completionProvider, out)
+      out.writeNonEscapedAsciiKey("signatureHelpProvider"); signatureHelpOptionsCodec.encodeValue(x.signatureHelpProvider, out)
+      out.writeObjectEnd()
+    }
+  }
+
+  given initializeResultCodec: JsonValueCodec[InitializeResult] = new JsonValueCodec[InitializeResult] {
+    def nullValue: InitializeResult = null
+    def decodeValue(in: JsonReader, default: InitializeResult): InitializeResult = ???
+    def encodeValue(x: InitializeResult, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("capabilities"); serverCapabilitiesCodec.encodeValue(x.capabilities, out)
+      out.writeObjectEnd()
+    }
+  }
+
+  given completionItemCodec: JsonValueCodec[CompletionItem] = new JsonValueCodec[CompletionItem] {
+    def nullValue: CompletionItem = null
+    def decodeValue(in: JsonReader, default: CompletionItem): CompletionItem = ???
+    def encodeValue(x: CompletionItem, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("label"); out.writeVal(x.label)
+      out.writeNonEscapedAsciiKey("kind")
+      x.kind match { case Some(k) => out.writeVal(k); case None => out.writeNull() }
+      out.writeNonEscapedAsciiKey("detail")
+      x.detail match { case Some(d) => out.writeVal(d); case None => out.writeNull() }
+      out.writeNonEscapedAsciiKey("documentation"); encodeOptionalMarkupContent(x.documentation, out)
+      out.writeNonEscapedAsciiKey("deprecated"); out.writeVal(x.deprecated)
+      x.sortText.foreach { v => out.writeNonEscapedAsciiKey("sortText"); out.writeVal(v) }
+      x.filterText.foreach { v => out.writeNonEscapedAsciiKey("filterText"); out.writeVal(v) }
+      x.insertText.foreach { v => out.writeNonEscapedAsciiKey("insertText"); out.writeVal(v) }
+      x.insertTextFormat.foreach { v => out.writeNonEscapedAsciiKey("insertTextFormat"); out.writeVal(v) }
+      x.textEdit.foreach { v => out.writeNonEscapedAsciiKey("textEdit"); textEditCodec.encodeValue(v, out) }
+      if (x.additionalTextEdits.nonEmpty) {
+        out.writeNonEscapedAsciiKey("additionalTextEdits")
+        out.writeArrayStart()
+        x.additionalTextEdits.foreach(textEditCodec.encodeValue(_, out))
+        out.writeArrayEnd()
+      }
+      out.writeObjectEnd()
+    }
+  }
+
+  given completionListCodec: JsonValueCodec[CompletionList] = new JsonValueCodec[CompletionList] {
+    def nullValue: CompletionList = null
+    def decodeValue(in: JsonReader, default: CompletionList): CompletionList = ???
+    def encodeValue(x: CompletionList, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("isIncomplete"); out.writeVal(x.isIncomplete)
+      out.writeNonEscapedAsciiKey("items")
+      out.writeArrayStart()
+      x.items.foreach(completionItemCodec.encodeValue(_, out))
+      out.writeArrayEnd()
+      out.writeObjectEnd()
+    }
+  }
+
+  given textEditCodec: JsonValueCodec[TextEdit] = new JsonValueCodec[TextEdit] {
+    def nullValue: TextEdit = null
+    def decodeValue(in: JsonReader, default: TextEdit): TextEdit = ???
+    def encodeValue(x: TextEdit, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("range"); rangeCodec.encodeValue(x.range, out)
+      out.writeNonEscapedAsciiKey("newText"); out.writeVal(x.newText)
+      out.writeObjectEnd()
+    }
+  }
+
+  given workspaceEditCodec: JsonValueCodec[WorkspaceEdit] = new JsonValueCodec[WorkspaceEdit] {
+    def nullValue: WorkspaceEdit = null
+    def decodeValue(in: JsonReader, default: WorkspaceEdit): WorkspaceEdit = ???
+    def encodeValue(x: WorkspaceEdit, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("changes")
+      out.writeObjectStart()
+      x.changes.foreach { (uri, edits) =>
+        out.writeKey(uri)
+        out.writeArrayStart()
+        edits.foreach(textEditCodec.encodeValue(_, out))
+        out.writeArrayEnd()
+      }
+      out.writeObjectEnd()
+      out.writeObjectEnd()
+    }
+  }
+
+  given documentHighlightCodec: JsonValueCodec[DocumentHighlight] = new JsonValueCodec[DocumentHighlight] {
+    def nullValue: DocumentHighlight = null
+    def decodeValue(in: JsonReader, default: DocumentHighlight): DocumentHighlight = ???
+    def encodeValue(x: DocumentHighlight, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("range"); rangeCodec.encodeValue(x.range, out)
+      out.writeNonEscapedAsciiKey("kind"); out.writeVal(x.kind)
+      out.writeObjectEnd()
+    }
+  }
+
+  given hoverCodec: JsonValueCodec[Hover] = new JsonValueCodec[Hover] {
+    def nullValue: Hover = null
+    def decodeValue(in: JsonReader, default: Hover): Hover = ???
+    def encodeValue(x: Hover, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("contents"); markupContentCodec.encodeValue(x.contents, out)
+      out.writeObjectEnd()
+    }
+  }
+
+  given symbolInformationCodec: JsonValueCodec[SymbolInformation] = new JsonValueCodec[SymbolInformation] {
+    def nullValue: SymbolInformation = null
+    def decodeValue(in: JsonReader, default: SymbolInformation): SymbolInformation = ???
+    def encodeValue(x: SymbolInformation, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("name"); out.writeVal(x.name)
+      out.writeNonEscapedAsciiKey("kind"); out.writeVal(x.kind)
+      out.writeNonEscapedAsciiKey("location"); locationCodec.encodeValue(x.location, out)
+      out.writeNonEscapedAsciiKey("containerName")
+      x.containerName match { case Some(c) => out.writeVal(c); case None => out.writeNull() }
+      out.writeObjectEnd()
+    }
+  }
+
+  given parameterInformationCodec: JsonValueCodec[ParameterInformation] = new JsonValueCodec[ParameterInformation] {
+    def nullValue: ParameterInformation = null
+    def decodeValue(in: JsonReader, default: ParameterInformation): ParameterInformation = ???
+    def encodeValue(x: ParameterInformation, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("label"); out.writeVal(x.label)
+      out.writeNonEscapedAsciiKey("documentation"); encodeOptionalMarkupContent(x.documentation, out)
+      out.writeObjectEnd()
+    }
+  }
+
+  given signatureInformationCodec: JsonValueCodec[SignatureInformation] = new JsonValueCodec[SignatureInformation] {
+    def nullValue: SignatureInformation = null
+    def decodeValue(in: JsonReader, default: SignatureInformation): SignatureInformation = ???
+    def encodeValue(x: SignatureInformation, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("label"); out.writeVal(x.label)
+      out.writeNonEscapedAsciiKey("documentation"); encodeOptionalMarkupContent(x.documentation, out)
+      out.writeNonEscapedAsciiKey("parameters")
+      out.writeArrayStart()
+      x.parameters.foreach(parameterInformationCodec.encodeValue(_, out))
+      out.writeArrayEnd()
+      out.writeObjectEnd()
+    }
+  }
+
+  given signatureHelpCodec: JsonValueCodec[SignatureHelp] = new JsonValueCodec[SignatureHelp] {
+    def nullValue: SignatureHelp = null
+    def decodeValue(in: JsonReader, default: SignatureHelp): SignatureHelp = ???
+    def encodeValue(x: SignatureHelp, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("signatures")
+      out.writeArrayStart()
+      x.signatures.foreach(signatureInformationCodec.encodeValue(_, out))
+      out.writeArrayEnd()
+      out.writeNonEscapedAsciiKey("activeParameter"); out.writeVal(x.activeParameter)
+      out.writeNonEscapedAsciiKey("activeSignature"); out.writeVal(x.activeSignature)
+      out.writeObjectEnd()
+    }
+  }
+
+  given diagnosticCodec: JsonValueCodec[Diagnostic] = new JsonValueCodec[Diagnostic] {
+    def nullValue: Diagnostic = null
+    def decodeValue(in: JsonReader, default: Diagnostic): Diagnostic = ???
+    def encodeValue(x: Diagnostic, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("range"); rangeCodec.encodeValue(x.range, out)
+      out.writeNonEscapedAsciiKey("message"); out.writeVal(x.message)
+      out.writeNonEscapedAsciiKey("severity"); out.writeVal(x.severity)
+      out.writeNonEscapedAsciiKey("source"); out.writeVal(x.source)
+      out.writeNonEscapedAsciiKey("code"); out.writeVal(x.code)
+      out.writeObjectEnd()
+    }
+  }
+
+  given publishDiagnosticsParamsCodec: JsonValueCodec[PublishDiagnosticsParams] = new JsonValueCodec[PublishDiagnosticsParams] {
+    def nullValue: PublishDiagnosticsParams = null
+    def decodeValue(in: JsonReader, default: PublishDiagnosticsParams): PublishDiagnosticsParams = ???
+    def encodeValue(x: PublishDiagnosticsParams, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("uri"); out.writeVal(x.uri)
+      out.writeNonEscapedAsciiKey("diagnostics")
+      out.writeArrayStart()
+      x.diagnostics.foreach(diagnosticCodec.encodeValue(_, out))
+      out.writeArrayEnd()
+      out.writeObjectEnd()
+    }
+  }
+
+  given showMessageParamsCodec: JsonValueCodec[ShowMessageParams] = new JsonValueCodec[ShowMessageParams] {
+    def nullValue: ShowMessageParams = null
+    def decodeValue(in: JsonReader, default: ShowMessageParams): ShowMessageParams = ???
+    def encodeValue(x: ShowMessageParams, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("type"); out.writeVal(x.`type`)
+      out.writeNonEscapedAsciiKey("message"); out.writeVal(x.message)
+      out.writeObjectEnd()
+    }
+  }
+
+  // -- Locations/SymbolInformation lists carry their own top-level codec
+  //    (used directly as a request's whole `result`) --------------------
+
+  given locationListCodec: JsonValueCodec[List[Location]] = new JsonValueCodec[List[Location]] {
+    def nullValue: List[Location] = null
+    def decodeValue(in: JsonReader, default: List[Location]): List[Location] = ???
+    def encodeValue(x: List[Location], out: JsonWriter): Unit = {
+      out.writeArrayStart()
+      x.foreach(locationCodec.encodeValue(_, out))
+      out.writeArrayEnd()
+    }
+  }
+
+  given documentHighlightListCodec: JsonValueCodec[List[DocumentHighlight]] = new JsonValueCodec[List[DocumentHighlight]] {
+    def nullValue: List[DocumentHighlight] = null
+    def decodeValue(in: JsonReader, default: List[DocumentHighlight]): List[DocumentHighlight] = ???
+    def encodeValue(x: List[DocumentHighlight], out: JsonWriter): Unit = {
+      out.writeArrayStart()
+      x.foreach(documentHighlightCodec.encodeValue(_, out))
+      out.writeArrayEnd()
+    }
+  }
+
+  given symbolInformationListCodec: JsonValueCodec[List[SymbolInformation]] = new JsonValueCodec[List[SymbolInformation]] {
+    def nullValue: List[SymbolInformation] = null
+    def decodeValue(in: JsonReader, default: List[SymbolInformation]): List[SymbolInformation] = ???
+    def encodeValue(x: List[SymbolInformation], out: JsonWriter): Unit = {
+      out.writeArrayStart()
+      x.foreach(symbolInformationCodec.encodeValue(_, out))
+      out.writeArrayEnd()
+    }
+  }
+
+  private def encodeStringList(xs: List[String], out: JsonWriter): Unit = {
+    out.writeArrayStart()
+    xs.foreach(out.writeVal(_))
+    out.writeArrayEnd()
+  }
+
+  private def decodeList[T](in: JsonReader, elemCodec: JsonValueCodec[T]): List[T] =
+    if (in.isNextToken('[')) {
+      if (in.isNextToken(']')) Nil
+      else {
+        in.rollbackToken()
+        val buf = List.newBuilder[T]
+        var continue = true
+        while (continue) {
+          buf += elemCodec.decodeValue(in, null.asInstanceOf[T])
+          continue = in.isNextToken(',')
+        }
+        if (!in.isCurrentToken(']')) in.arrayEndOrCommaError()
+        buf.result()
+      }
+    } else in.readNullOrTokenError(Nil, '[')
+
+  // -- .dotty-ide.json ------------------------------------------------------
+
+  private def decodeStringList(in: JsonReader): List[String] =
+    if (in.isNextToken('[')) {
+      if (in.isNextToken(']')) Nil
+      else {
+        in.rollbackToken()
+        val buf = List.newBuilder[String]
+        var continue = true
+        while (continue) {
+          buf += in.readString(null)
+          continue = in.isNextToken(',')
+        }
+        if (!in.isCurrentToken(']')) in.arrayEndOrCommaError()
+        buf.result()
+      }
+    } else in.readNullOrTokenError(Nil, '[')
+
+  given projectConfigCodec: JsonValueCodec[ProjectConfig] = new JsonValueCodec[ProjectConfig] {
+    def nullValue: ProjectConfig = null
+    def decodeValue(in: JsonReader, default: ProjectConfig): ProjectConfig =
+      if (in.isNextToken('{')) {
+        var id: String = null
+        var compilerVersion: String = null
+        var compilerArguments: List[String] = Nil
+        var sourceDirectories: List[String] = Nil
+        var dependencyClasspath: List[String] = Nil
+        var classDirectory: String = null
+        var projectDependencies: List[String] = Nil
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "id" => id = in.readString(null)
+              case "compilerVersion" => compilerVersion = in.readString(null)
+              case "compilerArguments" => compilerArguments = decodeStringList(in)
+              case "sourceDirectories" => sourceDirectories = decodeStringList(in)
+              case "dependencyClasspath" => dependencyClasspath = decodeStringList(in)
+              case "classDirectory" => classDirectory = in.readString(null)
+              case "projectDependencies" => projectDependencies = decodeStringList(in)
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        ProjectConfig(id, compilerVersion, compilerArguments, sourceDirectories, dependencyClasspath, classDirectory, projectDependencies)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: ProjectConfig, out: JsonWriter): Unit = ???
+  }
+
+  given projectConfigListCodec: JsonValueCodec[List[ProjectConfig]] = new JsonValueCodec[List[ProjectConfig]] {
+    def nullValue: List[ProjectConfig] = Nil
+    def decodeValue(in: JsonReader, default: List[ProjectConfig]): List[ProjectConfig] = decodeList(in, projectConfigCodec)
+    def encodeValue(x: List[ProjectConfig], out: JsonWriter): Unit = ???
+  }
+
+  // -- Incoming envelope (method + raw id + raw params) --------------------
+
+  given incomingEnvelopeCodec: JsonValueCodec[IncomingEnvelope] = new JsonValueCodec[IncomingEnvelope] {
+    def nullValue: IncomingEnvelope = null
+    def decodeValue(in: JsonReader, default: IncomingEnvelope): IncomingEnvelope =
+      if (in.isNextToken('{')) {
+        var method: String = null
+        var idRaw: Array[Byte] = null
+        var paramsRaw: Array[Byte] = null
+        if (!in.isNextToken('}')) {
+          in.rollbackToken()
+          var continue = true
+          while (continue) {
+            in.readKeyAsString() match {
+              case "method" => method = in.readString(null)
+              case "id" => idRaw = in.readRawValAsBytes()
+              case "params" => paramsRaw = in.readRawValAsBytes()
+              case _ => skipVal(in)
+            }
+            continue = in.isNextToken(',')
+          }
+          if (!in.isCurrentToken('}')) in.objectEndOrCommaError()
+        }
+        IncomingEnvelope(method, idRaw, paramsRaw)
+      } else in.readNullOrTokenError(default, '{')
+    def encodeValue(x: IncomingEnvelope, out: JsonWriter): Unit = ???
+  }
+
+  // -- Outgoing envelopes ---------------------------------------------------
+
+  final case class ResponseEnvelope(idRaw: Array[Byte], resultRaw: Array[Byte])
+  given responseEnvelopeCodec: JsonValueCodec[ResponseEnvelope] = new JsonValueCodec[ResponseEnvelope] {
+    def nullValue: ResponseEnvelope = null
+    def decodeValue(in: JsonReader, default: ResponseEnvelope): ResponseEnvelope = ???
+    def encodeValue(x: ResponseEnvelope, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("jsonrpc"); out.writeVal("2.0")
+      out.writeNonEscapedAsciiKey("id"); out.writeRawVal(x.idRaw)
+      out.writeNonEscapedAsciiKey("result"); out.writeRawVal(x.resultRaw)
+      out.writeObjectEnd()
+    }
+  }
+
+  final case class ErrorEnvelope(idRaw: Array[Byte], code: Int, message: String)
+  given errorEnvelopeCodec: JsonValueCodec[ErrorEnvelope] = new JsonValueCodec[ErrorEnvelope] {
+    def nullValue: ErrorEnvelope = null
+    def decodeValue(in: JsonReader, default: ErrorEnvelope): ErrorEnvelope = ???
+    def encodeValue(x: ErrorEnvelope, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("jsonrpc"); out.writeVal("2.0")
+      out.writeNonEscapedAsciiKey("id"); out.writeRawVal(x.idRaw)
+      out.writeNonEscapedAsciiKey("error")
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("code"); out.writeVal(x.code)
+      out.writeNonEscapedAsciiKey("message"); out.writeVal(x.message)
+      out.writeObjectEnd()
+      out.writeObjectEnd()
+    }
+  }
+
+  final case class NotificationEnvelope(method: String, paramsRaw: Array[Byte])
+  given notificationEnvelopeCodec: JsonValueCodec[NotificationEnvelope] = new JsonValueCodec[NotificationEnvelope] {
+    def nullValue: NotificationEnvelope = null
+    def decodeValue(in: JsonReader, default: NotificationEnvelope): NotificationEnvelope = ???
+    def encodeValue(x: NotificationEnvelope, out: JsonWriter): Unit = {
+      out.writeObjectStart()
+      out.writeNonEscapedAsciiKey("jsonrpc"); out.writeVal("2.0")
+      out.writeNonEscapedAsciiKey("method"); out.writeVal(x.method)
+      out.writeNonEscapedAsciiKey("params"); out.writeRawVal(x.paramsRaw)
+      out.writeObjectEnd()
+    }
+  }
+}
