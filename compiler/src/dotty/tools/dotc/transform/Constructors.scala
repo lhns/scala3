@@ -367,10 +367,11 @@ class Constructors extends MiniPhase with IdentityDenotTransformer { thisPhase =
     val finalConstrStats = copyParams ::: mappedSuperCalls ::: lazyAssignments ::: stats
     val expandedConstr =
       if (cls.isAllOf(NoInitsTrait)) {
-        assert(finalConstrStats.isEmpty || {
-          import dotty.tools.dotc.transform.sjs.JSSymUtils.*
-          ctx.settings.scalajs.value && cls.isJSType
-        })
+        // The `|| (ctx.settings.scalajs.value && cls.isJSType)` escape hatch is dropped:
+        // Scala.js's `backend.sjs`/`transform.sjs` are excluded from this reduced source
+        // set (see docs/findings.md's "frontend-only smoke test" scoping), so
+        // `ctx.settings.scalajs.value` can never be true here.
+        assert(finalConstrStats.isEmpty)
         constr
       }
       else cpy.DefDef(constr)(rhs = Block(finalConstrStats, unitLiteral))

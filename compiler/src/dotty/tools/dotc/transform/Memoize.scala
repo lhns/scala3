@@ -16,8 +16,6 @@ import Flags.*
 import Decorators.*
 import StdNames.nme
 
-import sjs.JSSymUtils.*
-
 import util.Store
 import scala.compiletime.uninitialized
 
@@ -132,10 +130,12 @@ class Memoize extends MiniPhase with IdentityDenotTransformer { thisPhase =>
       def adaptToField(field: Symbol, tree: Tree): Tree =
         if (tree.isEmpty) tree else tree.ensureConforms(field.info.widen)
 
+      // The `&& !sym.sjsNeedsField` (Scala.js semantics) clause upstream is dropped:
+      // `transform.sjs` is excluded from this reduced source set (see
+      // docs/findings.md's "frontend-only smoke test" scoping), so it's always true.
       def isErasableBottomField(field: Symbol, cls: Symbol): Boolean =
         !field.isVolatile
           && ((cls eq defn.NothingClass) || (cls eq defn.NullClass) || (cls eq defn.BoxedUnitClass))
-          && !sym.sjsNeedsField
 
       if sym.isGetter then
         if sym.isConstExprFinalVal then

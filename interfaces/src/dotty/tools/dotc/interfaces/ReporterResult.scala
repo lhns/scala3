@@ -1,18 +1,20 @@
-package dotty.tools.dotc.interfaces;
+package dotty.tools.dotc.interfaces
 
 /** Summary of the diagnostics emitted by a Reporter.
  *
  *  User code should not implement this interface, but it may have to
  *  manipulate objects of this type.
+ *
+ *  Ported from `ReporterResult.java` -- see AbstractFile.scala's doc comment.
  */
-public interface ReporterResult {
+trait ReporterResult {
   /** @return Have we emitted any error? */
-  boolean hasErrors();
+  def hasErrors: Boolean
   /** @return Number of errors that have been emitted */
-  int errorCount();
+  def errorCount: Int
 
   /** @return Have we emitted any warning ? */
-  boolean hasWarnings();
+  def hasWarnings: Boolean
   /** @return Number of warnings that have been emitted */
-  int warningCount();
+  def warningCount: Int
 }

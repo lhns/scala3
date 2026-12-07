@@ -2,7 +2,6 @@ package dotty.tools
 package dotc
 package typer
 
-import backend.sjs.JSDefinitions
 import core.*
 import Contexts.*, Types.*, Symbols.*, Names.*, Decorators.*, ProtoTypes.*
 import Flags.*, SymDenotations.*
@@ -11,7 +10,6 @@ import StdNames.*
 import config.Printers.{implicits, implicitsDetailed}
 import ast.{untpd, tpd}
 import Implicits.{hasExtMethod, Candidate}
-import java.util.{Timer, TimerTask}
 import collection.mutable
 import cc.isCaptureChecking
 
@@ -64,8 +62,11 @@ trait ImportSuggestions:
         else !root.name.is(FlatName)
           && !root.name.lastPart.contains('$')
           && root.is(ModuleVal, butNot = JavaDefined)
-          // The implicits in `scalajs.js.|` are implementation details and shouldn't be suggested
-          && !(root.name == nme.raw.BAR && ctx.settings.scalajs.value && root == JSDefinitions.jsdefn.PseudoUnionModule)
+          // The implicits in `scalajs.js.|` are implementation details and shouldn't be
+          // suggested -- moot in this build (Scala.js's `backend.sjs` is excluded from this
+          // reduced source set, see docs/findings.md's "frontend-only smoke test" scoping),
+          // so this can never be a JS pseudo-union symbol.
+          && true
       }
 
     def nestedRoots(site: Type, parentSymbols: Set[Symbol])(using Context): List[Symbol] =
@@ -153,7 +154,6 @@ trait ImportSuggestions:
   private def importSuggestions(pt: Type)(using Context): (List[TermRef], List[TermRef]) =
     val allotted = ctx.run.nn.importSuggestionBudget
     if allotted <= 1 then return (Nil, Nil)
-    val timer = new Timer()
     implicits.println(i"looking for import suggestions, timeout = ${allotted}ms")
     val start = System.currentTimeMillis()
     val deadLine = start + allotted
@@ -197,10 +197,6 @@ trait ImportSuggestions:
     def deepTest(ref: TermRef): Boolean =
       System.currentTimeMillis < deadLine
       && {
-        val task = new TimerTask:
-          def run() =
-            implicits.println(i"Cancelling test of $ref when making suggestions for error in ${ctx.source}")
-            ctx.run.nn.isCancelled = true
         val span = ctx.owner.srcPos.span
         val (expectedType, argument, kind) = pt match
           case ViewProto(argType, resType) =>
@@ -211,17 +207,14 @@ trait ImportSuggestions:
           case _ =>
             (pt, EmptyTree, Candidate.Value)
         val candidate = Candidate(ref, kind, 0)
-        try
-          timer.schedule(task, testOneImplicitTimeOut)
-          typedImplicit(candidate, expectedType, argument, span)(
-            using testContext()).isSuccess
-        finally
-          val run = ctx.run.nn
-          if task.cancel() then // timer task has not run yet
-            assert(!run.isCancelled)
-          else
-            while !run.isCancelled do () // wait until timer task has run to completion
-            run.isCancelled = false
+        // The per-candidate `Timer`/`TimerTask`-based cancellation upstream is dropped:
+        // `java.util.Timer`/`TimerTask` need real JVM scheduling, unsupported by this toolchain
+        // (no Scala Native port confirmed). The outer `deadLine` check above (and on `shallowTest`)
+        // remains as the real timeout defense; this only drops a second, finer-grained safety net
+        // for a single pathological candidate hanging past its own slice of the budget. See
+        // docs/findings.md's "frontend-only smoke test" scoping.
+        typedImplicit(candidate, expectedType, argument, span)(
+          using testContext()).isSuccess
       }
     end deepTest
 
@@ -262,7 +255,6 @@ trait ImportSuggestions:
         ex.printStackTrace()
       (Nil, Nil)
     finally
-      timer.cancel()
       reduceTimeBudget(((System.currentTimeMillis() - start) min Int.MaxValue).toInt)
   end importSuggestions
 

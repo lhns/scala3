@@ -19,7 +19,7 @@ import ast.tpd
 import ast.tpd.*
 import Synthesizer.*
 import sbt.ExtractDependencies.*
-import xsbti.api.DependencyContext.*
+import dotty.tools.dotc.sbt.DependencyContext.*
 import TypeComparer.{fullLowerBound, fullUpperBound}
 
 /** Synthesize terms for special classes */

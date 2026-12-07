@@ -1,7 +1,6 @@
-package dotty.tools.dotc.interfaces;
+package dotty.tools.dotc.interfaces
 
-import java.util.Optional;
-import java.util.List;
+import java.util.Optional
 
 /** A diagnostic is a message emitted during the compilation process.
  *
@@ -9,22 +8,26 @@ import java.util.List;
  *
  *  User code should not implement this interface, but it may have to
  *  manipulate objects of this type.
+ *
+ *  Ported from `Diagnostic.java` -- see AbstractFile.scala's doc comment.
  */
-public interface Diagnostic {
-  public static final int ERROR = 2;
-  public static final int WARNING = 1;
-  public static final int INFO = 0;
-
+trait Diagnostic {
   /** @return The message to report */
-  String message();
+  def message: String
 
   /** @return Level of the diagnostic, can be either ERROR, WARNING or INFO */
-  int level();
+  def level: Int
 
   /** @return The position in a source file of the code that caused this diagnostic
    *  to be emitted. */
-  Optional<SourcePosition> position();
+  def position: Optional[SourcePosition]
 
   /** @return A list of additional messages together with their code positions */
-  List<DiagnosticRelatedInformation> diagnosticRelatedInformation();
+  def diagnosticRelatedInformation: java.util.List[DiagnosticRelatedInformation]
+}
+
+object Diagnostic {
+  final val ERROR = 2
+  final val WARNING = 1
+  final val INFO = 0
 }

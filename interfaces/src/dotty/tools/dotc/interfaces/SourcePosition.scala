@@ -1,4 +1,4 @@
-package dotty.tools.dotc.interfaces;
+package dotty.tools.dotc.interfaces
 
 /** A position in a source file.
  *
@@ -10,36 +10,38 @@ package dotty.tools.dotc.interfaces;
  *
  *  User code should not implement this interface, but it may have to
  *  manipulate objects of this type.
+ *
+ *  Ported from `SourcePosition.java` -- see AbstractFile.scala's doc comment.
  */
-public interface SourcePosition {
+trait SourcePosition {
   /** @return Content of the line which contains the point */
-  String lineContent();
+  def lineContent: String
 
   /** @return Offset to the point */
-  int point();
+  def point: Int
   /** @return Line number of the point, starting at 0. -1 if the line cannot be computed */
-  int line();
+  def line: Int
   /** @return Column number of the point, starting at 0. -1 if the column cannot be computed */
-  int column();
+  def column: Int
 
   /** @return Offset to the range start */
-  int start();
+  def start: Int
   /** @return Line number of the range start, starting at 0. -1 if the line cannot be computed */
-  int startLine();
+  def startLine: Int
   /** @return Column number of the range start, starting at 0. -1 if the column cannot be computed */
-  int startColumn();
+  def startColumn: Int
 
   /** @return Offset to the range end */
-  int end();
+  def end: Int
   /** @return Line number of the range end, starting at 0. -1 if the line cannot be computed */
-  int endLine();
+  def endLine: Int
   /** @return Column number of the range end, starting at 0. -1 if the column cannot be computed */
-  int endColumn();
+  def endColumn: Int
 
   /** The source file corresponding to this position.
-   *  The values returned by `point()`, `start()` and `end()`
-   *  are indices in the array returned by `source().content()`.
+   *  The values returned by `point`, `start` and `end`
+   *  are indices in the array returned by `source.content()`.
    *  @return source file for this position
    */
-  SourceFile source();
+  def source: SourceFile
 }

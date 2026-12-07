@@ -6,7 +6,7 @@
 package dotty.tools.io
 
 import java.nio.file.*
-import java.net.{URI, URL}
+import java.net.URI
 import java.nio.file.attribute.{BasicFileAttributes, FileTime}
 import java.io.IOException
 import scala.jdk.CollectionConverters.*
@@ -63,7 +63,8 @@ class Path private[io] (val jpath: JPath) {
   def toAbsolute: Path = if (isAbsolute) this else new Path(jpath.toAbsolutePath)
   def toCanonical: Path = normalize.toAbsolute
   def toURI: URI = jpath.toUri()
-  def toURL: URL = toURI.toURL()
+  // `java.net.URL` doesn't exist on Scala Native -- see io/ClassPath.scala's `asURLs` doc comment.
+  def toURL: URI = toURI
 
   /** Creates a new Path with the specified path appended.  Assumes
    *  the type of the new component implies the type of the result.

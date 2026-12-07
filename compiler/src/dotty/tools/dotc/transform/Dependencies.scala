@@ -9,8 +9,6 @@ import collection.mutable.{LinkedHashMap, LinkedHashSet}
 import annotation.constructorOnly
 import scala.compiletime.uninitialized
 
-import dotty.tools.backend.sjs.JSDefinitions.jsdefn
-
 /** Exposes the dependencies of the `root` tree in three functions or maps:
  *  `freeVars`, `tracked`, and `logicalOwner`.
  */

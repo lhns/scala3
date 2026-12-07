@@ -1024,16 +1024,13 @@ object CheckUnused:
           () // just recurse into args
         else
           if unapplied.exists && unapplied.owner == defn.Quotes_reflectModule then
-            // cheapy search for parameter names via java reflection of Trees
-            // in lieu of drilling into requiredClass("scala.quoted.runtime.impl.QuotesImpl")
-            // ...member("reflect")...member(unapplied.name.toTypeName)
-            // with aliases into requiredModule("dotty.tools.dotc.ast.tpd")
-            val implName = s"dotty.tools.dotc.ast.Trees$$${unapplied.name}"
-            try
-              val clz = Class.forName(implName) // TODO improve to use class path or reflect
-              val ok = clz.getConstructors.head.getParameters.map(p => termName(p.getName)).toList.init
-              allowVariableBindings(ok, args)
-            catch case _: ClassNotFoundException => ()
+            // `-Wunused`'s parameter-name lookup for `quotes.reflect` extractor patterns used
+            // real JVM reflection (`Class#getConstructors`/`java.lang.reflect.Parameter`) here,
+            // unsupported by this toolchain the same way `-Yreporter` is (see Driver.scala) --
+            // Scala Native has no general reflection API, and even the *type*
+            // `java.lang.reflect.Constructor`/`Parameter` doesn't link without a real JVM behind
+            // it. Skipped: this only narrows an unused-bindings lint, never affects whether code
+            // compiles.
         args.foreach(traverse)
       case tree => traverseChildren(tree)
 

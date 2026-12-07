@@ -1,4 +1,4 @@
-package dotty.tools.dotc.interfaces;
+package dotty.tools.dotc.interfaces
 
 /** Set of callbacks called in response to events during the compilation process.
  *
@@ -6,8 +6,10 @@ package dotty.tools.dotc.interfaces;
  *  these events.
  *
  *  See the method `process` of `dotty.tools.dotc.Driver` for more information.
+ *
+ *  Ported from `CompilerCallback.java` -- see AbstractFile.scala's doc comment.
  */
-public interface CompilerCallback {
+trait CompilerCallback {
   /** Called when a class has been generated.
    *
    *  @param source         The source file corresponding to this class.
@@ -17,12 +19,12 @@ public interface CompilerCallback {
    *  @param className      The name of this class.
    *                        Example: scala.collection.Seq$
    */
-  default void onClassGenerated(SourceFile source, AbstractFile generatedClass, String className) {};
+  def onClassGenerated(source: SourceFile, generatedClass: AbstractFile, className: String): Unit = ()
 
   /** Called when every class for this file has been generated.
    *
    *  @param source         The source file.
    *                        Example: ./src/library/scala/collection/Seq.scala
    */
-  default void onSourceCompiled(SourceFile source) {};
+  def onSourceCompiled(source: SourceFile): Unit = ()
 }

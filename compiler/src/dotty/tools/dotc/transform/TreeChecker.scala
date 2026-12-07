@@ -26,6 +26,10 @@ import staging.StagingLevel
 import inlines.Inlines.inInlineMethod
 import cc.RetainingAnnotation
 
+import dotty.tools.dotc.core.SymExtensions.symExtensions
+
+import scala.util.control.NonFatal
+
 /** Run by -Ycheck option after a given phase, this class retypes all syntax trees
  *  and verifies that the type of each tree node so obtained conforms to the type found in the tree node.
  *  It also performs the following checks:

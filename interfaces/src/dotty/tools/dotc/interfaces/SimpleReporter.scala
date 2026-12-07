@@ -1,4 +1,4 @@
-package dotty.tools.dotc.interfaces;
+package dotty.tools.dotc.interfaces
 
 /** Report errors, warnings and info messages during the compilation process
  *
@@ -6,10 +6,12 @@ package dotty.tools.dotc.interfaces;
  *  returned by the compiler yourself.
  *
  *  See the method `process` of `dotty.tools.dotc.Driver` for more information.
+ *
+ *  Ported from `SimpleReporter.java` -- see AbstractFile.scala's doc comment.
  */
-public interface SimpleReporter {
+trait SimpleReporter {
   /** Report a diagnostic.
    *  @param diag the diagnostic message to report
    */
-  void report(Diagnostic diag);
+  def report(diag: Diagnostic): Unit
 }

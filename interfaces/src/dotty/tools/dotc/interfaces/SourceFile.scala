@@ -1,11 +1,13 @@
-package dotty.tools.dotc.interfaces;
+package dotty.tools.dotc.interfaces
 
 /** A source file.
  *
  *  User code should not implement this interface, but it may have to
  *  manipulate objects of this type.
+ *
+ *  Ported from `SourceFile.java` -- see AbstractFile.scala's doc comment.
  */
-public interface SourceFile extends AbstractFile {
+trait SourceFile extends AbstractFile {
   /** @return The content of this file as seen by the compiler. */
-  char[] content();
+  def content(): Array[Char]
 }
