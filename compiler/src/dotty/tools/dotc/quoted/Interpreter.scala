@@ -484,7 +484,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         case _ => unexpectedTree(tree)
 
     case Select(qual, name) if isPrimitiveOp(tree.symbol, qual.tpe) =>
-      interpretPrimitiveOp(tree.symbol.name.toString, interpretTree(qual), Nil)
+      interpretPrimitiveOp(tree.symbol.name.toString, interpretTree(qual), Nil, qual.tpe.classSymbol)
 
     // TODO disallow interpreted method calls as arguments
     case Call(fn, args) =>
@@ -594,7 +594,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         if fn.name == nme.ZAND then Boolean.box(lhs && asBoolean(interpretTree(rawArgs.head)))
         else Boolean.box(lhs || asBoolean(interpretTree(rawArgs.head)))
       else if isPrimitiveOp(fnSym, fn.qualifier.tpe) && args.nonEmpty then
-        interpretPrimitiveOp(fnSym.name.toString, interpretTree(fn.qualifier), evalNonErased(rawArgs))
+        interpretPrimitiveOp(fnSym.name.toString, interpretTree(fn.qualifier), evalNonErased(rawArgs),
+          fn.qualifier.tpe.classSymbol, fnSym.info.firstParamTypes.headOption.fold(NoSymbol)(_.classSymbol))
       else if fnSym == defn.throwMethod then
         val thrown = interpretTree(rawArgs.head)
         if debugEnabled then
@@ -5406,7 +5407,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         for
           q <- findQuotes(args)
           value <- args.headOption
-          lit <- literalConstant(value)
+          lit <- literalConstant(value, args.collectFirst { case i: InterpretedInstance if i.cls.name.toString.endsWith("ToExpr") => i.cls.name.toString }.getOrElse(""))
         yield
           given Context = summonCtx(q)
           // `pos` (this whole macro expansion's call site): a literal built
@@ -7332,8 +7333,25 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
           case _: StopInterpretation => None
           case scala.util.control.NonFatal(_) => None
 
-  private def literalConstant(v: Object): Option[Constant] = v match
+  /** Whether a boxed `Int` is also a boxed `Byte`/`Short`/`Double` (Scala.js: all are JS numbers). */
+  private val boxedNumbersShareRepresentation: Boolean = (Int.box(1): Object).isInstanceOf[java.lang.Byte]
+
+  /** The constant for `Expr(v)`. `toExpr` is the class name of the `ToExpr` instance passed along, which
+   *  fixes the numeric type where a boxed value does not carry it (see `boxedNumbersShareRepresentation`).
+   */
+  private def literalConstant(v: Object, toExpr: String = ""): Option[Constant] =
+    (v, toExpr) match
+      case (n: java.lang.Number, "DoubleToExpr") if boxedNumbersShareRepresentation => Some(Constant(n.doubleValue))
+      case (n: java.lang.Number, "FloatToExpr") if boxedNumbersShareRepresentation => Some(Constant(n.floatValue))
+      case (n: java.lang.Number, "ByteToExpr") if boxedNumbersShareRepresentation => Some(Constant(n.byteValue))
+      case (n: java.lang.Number, "ShortToExpr") if boxedNumbersShareRepresentation => Some(Constant(n.shortValue))
+      case _ => literalConstant0(v)
+
+  private def literalConstant0(v: Object): Option[Constant] = v match
     case v: java.lang.Boolean => Some(Constant(v.booleanValue))
+    // where numbers have no runtime type, an int-valued number is an `Int` (the commonest case; a
+    // `Byte`/`Short`/`Double` that happens to be int-valued cannot be told apart)
+    case v: Integer if boxedNumbersShareRepresentation => Some(Constant(v.intValue))
     case v: java.lang.Byte => Some(Constant(v.byteValue))
     case v: java.lang.Short => Some(Constant(v.shortValue))
     case v: Integer => Some(Constant(v.intValue))
@@ -8622,7 +8640,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     cls == defn.BooleanClass
 
 
-  private def interpretPrimitiveOp(op: String, x: Object, args: List[Object]): Object =
+  /** `xCls`/`yCls` are the operands' static classes (`Int`, `Double`, ...), `NoSymbol` when unknown. They
+   *  decide the operand kinds when given: a boxed value does not reveal its static type on every host (on
+   *  Scala.js `Int` and `Double` are both a JS number, and `1.isInstanceOf[Double]` is true).
+   */
+  private def interpretPrimitiveOp(op: String, x: Object, args: List[Object], xCls: Symbol = NoSymbol, yCls: Symbol = NoSymbol): Object =
     if op == "unary_-" then
       x match
         case x: Integer => Int.box(-x)
@@ -8662,16 +8684,25 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         case o: java.lang.Short => o.longValue; case o: java.lang.Byte => o.longValue
         case o: java.lang.Character => o.charValue.toLong
         case _ => throw new StopInterpretation(em"Interpreter (own implementation): not an integral primitive: ${o.toString}", pos)
-      val bothIntegral = !x.isInstanceOf[java.lang.Double] && !x.isInstanceOf[java.lang.Float] &&
-                         !y.isInstanceOf[java.lang.Double] && !y.isInstanceOf[java.lang.Float]
-      val wide = x.isInstanceOf[java.lang.Long] || y.isInstanceOf[java.lang.Long]
+      def isFloating(cls: Symbol, o: Object) =
+        if cls.exists then cls == defn.DoubleClass || cls == defn.FloatClass
+        else o.isInstanceOf[java.lang.Double] || o.isInstanceOf[java.lang.Float]
+      def isLong(cls: Symbol, o: Object) =
+        if cls.exists then cls == defn.LongClass else o.isInstanceOf[java.lang.Long]
+      val bothIntegral = !isFloating(xCls, x) && !isFloating(yCls, y)
+      val wide = isLong(xCls, x) || isLong(yCls, y)
+      // Float (not Double) arithmetic when an operand is a Float and none a Double (statically known only)
+      val floatResult = xCls.exists && yCls.exists && xCls != defn.DoubleClass && yCls != defn.DoubleClass &&
+                        (xCls == defn.FloatClass || yCls == defn.FloatClass)
+      def cmp(f: (Long, Long) => Boolean, g: (Double, Double) => Boolean): Object =
+        Boolean.box(if bothIntegral then f(asL(x), asL(y)) else g(asD(x), asD(y)))
       op match
         case "==" => Boolean.box(x == y)
         case "!=" => Boolean.box(x != y)
-        case "<" => Boolean.box(asD(x) < asD(y))
-        case ">" => Boolean.box(asD(x) > asD(y))
-        case "<=" => Boolean.box(asD(x) <= asD(y))
-        case ">=" => Boolean.box(asD(x) >= asD(y))
+        case "<" => cmp(_ < _, _ < _)
+        case ">" => cmp(_ > _, _ > _)
+        case "<=" => cmp(_ <= _, _ <= _)
+        case ">=" => cmp(_ >= _, _ >= _)
         case "+" | "-" | "*" | "/" | "%" if bothIntegral =>
           val (a, b) = (asL(x), asL(y))
           val r = op match
@@ -8698,6 +8729,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
             case "&" => a & b; case "|" => a | b; case "^" => a ^ b
             case "<<" => a << b; case ">>" => a >> b; case ">>>" => a >>> b
           if wide then java.lang.Long.valueOf(r) else Int.box(r.toInt)
+        case "+" | "-" | "*" | "/" | "%" if floatResult =>
+          val (a, b) = (asD(x).toFloat, asD(y).toFloat)
+          java.lang.Float.valueOf(op match
+            case "+" => a + b; case "-" => a - b; case "*" => a * b
+            case "/" => a / b; case "%" => a % b)
         case "+" | "-" | "*" | "/" | "%" =>
           val (a, b) = (asD(x), asD(y))
           java.lang.Double.valueOf(op match

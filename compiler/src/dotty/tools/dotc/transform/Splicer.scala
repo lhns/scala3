@@ -78,12 +78,22 @@ object Splicer {
             // span, so backfill every such node with the macro call site's
             // own span (the best position available -- there's no better
             // synthetic answer for a tree with no real source of its own).
+            // Likewise a node that kept the span it had in the macro's own source file
+            // (the interpreter runs the macro's retained trees; compiled macros produce
+            // unpickled quote trees, which have no spans): its offsets mean nothing in
+            // the splice's source file (they can even lie past its end), so it gets the
+            // call site's span in the call site's source, as the published compiler's
+            // spliced trees do.
+            val spliceSource = splicePos.sourcePos.source
             val interpretedTree = new tpd.TreeMap {
               override def transform(t: Tree)(using Context): Tree =
                 val t1 = super.transform(t)
                 // `EmptyTree`/`EmptyValDef` are shared immutable singletons
                 // (no span to sensibly set, and `withSpan` on them asserts).
-                if t1.span.exists || t1.isEmpty then t1 else t1.withSpan(splicePos.span)
+                if t1.isEmpty then t1
+                else if !t1.span.exists then t1.withSpan(splicePos.span)
+                else if t1.source != spliceSource then t1.cloneIn(spliceSource).withSpan(splicePos.span)
+                else t1
             }.transform(rawInterpretedTree)
 
             checkEscapedVariables(interpretedTree, macroOwner)

@@ -1932,6 +1932,45 @@ trait NirGenExpr(using Context) {
       nir.Rt.String
     )
 
+    /** The length of `Double.toString`/`Float.toString` as the JVM prints it (shortest digits that round-trip,
+     *  `d.dE<n>` outside [1e-3, 1e7), at least one digit after the point). The estimate becomes an argument
+     *  of the emitted code, so it must not depend on the host this runs on: on Scala.js `1.0.toString` is
+     *  "1", `1e7.toString` "10000000" and a Float prints as its Double.
+     */
+    private def javaStringLength(
+        hostString: String,
+        neg: Boolean,
+        exact: => BigDecimal,
+        roundTrips: BigDecimal => Boolean
+    ): Int =
+      if (hostString == "NaN" || hostString.endsWith("Infinity")) hostString.length
+      else {
+        val v = exact.abs
+        if (v.signum == 0) (if (neg) 4 else 3)
+        else {
+          // the shortest digit string that reads back as the same value
+          val shortest = (1 to 17).iterator
+            .map(p => v.round(new java.math.MathContext(p, java.math.RoundingMode.HALF_EVEN)))
+            .find(r => roundTrips(if (neg) -r else r))
+            .getOrElse(v)
+          val digits = shortest.bigDecimal.unscaledValue.toString.reverse.dropWhile(_ == '0').reverse
+          val n = digits.length
+          // value = 0.<digits> * 10^pointPos
+          val pointPos = shortest.precision - shortest.scale
+          val sign = if (neg) 1 else 0
+          val len =
+            if (pointPos > -3 && pointPos <= 7) {
+              if (pointPos <= 0) 2 + (-pointPos) + n // 0.00ddd
+              else if (n <= pointPos) pointPos + 2 // ddd00.0
+              else n + 1 // dd.ddd
+            } else {
+              val exp = pointPos - 1
+              (if (n == 1) 3 else n + 1) + 1 + exp.toString.length // d.dddE-n
+            }
+          sign + len
+        }
+      }
+
     private def genStringConcat(tree: Apply): nir.Val = {
       given nir.SourcePosition = tree.span
       liftStringConcat(tree) match {
@@ -1965,7 +2004,11 @@ trait NirGenExpr(using Context) {
           val approxBuilderSize = concatArguments.view.map {
             case Literal(Constant(s: String))       => s.length
             case Literal(c: Constant) if c.isAnyVal =>
-              String.valueOf(c.value).length
+              c.value match {
+                case d: Double => javaStringLength(d.toString, 1.0 / d < 0 || d < 0, BigDecimal(new java.math.BigDecimal(d)), _.toDouble == d)
+                case f: Float  => javaStringLength(f.toString, 1.0 / f < 0 || f < 0, BigDecimal(new java.math.BigDecimal(f.toDouble)), _.toFloat == f)
+                case v         => String.valueOf(v).length
+              }
             case _ => 0
           }.sum
 
