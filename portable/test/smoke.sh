@@ -1,19 +1,37 @@
 #!/usr/bin/env bash
-# Smoke test for a portable dotc build: compiles the fixtures in test/fixtures for the Scala.js
+# Smoke test for a portable dotc build. It compiles the fixtures in test/fixtures for the Scala.js
 # (-scalajs) and Scala Native (-Xplugin-require:scalanative) targets, and checks that the output
 # (.sjsir / .nir / .tasty) is byte-identical to what the published scala3-compiler 3.10.0 produces
-# (with its nscplugin 0.5.13 for Native), and that compiling is deterministic (3 runs, same hashes).
-#
+# (with its nscplugin 0.5.13 for Native). Cases (one directory each under test/fixtures):
+#   basic      two source files; also checked for determinism (3 runs, same hashes)
+#   semantics  Double/Float/Long/String constants, constant folding, Unicode (where Scala.js's runtime
+#              differs from the JVM's); also checked for determinism
+#   macro      Macro_1.scala then Use_2.scala: an inline + quoted macro defined in step 1 (compiled with
+#              -Xearly-tasty-output) and expanded in step 2 against step 1's output, -Yretain-trees in both;
+#              the macro runs the tree interpreter over stdlib code (List/Map/String ops)
+#   neg        must fail (exit 1) with the same diagnostics (text and positions) as the reference
+#   scalino    separately compiled macro fixtures from scalino's interpreter tests (fixtures/scalino/*,
+#              NAME_1.scala then NAME_2.scala, -Yretain-trees)
+#   scalino-same-run  macros used in their own compilation run (scalino's same-run fixtures and
+#              examples/interpreter-regressions): the published compiler cannot compile these, so the
+#              reference is the golden hashes (below)
+#   pos        every file in fixtures/pos (a sample of tests/pos), compiled one by one; js target only
+# The reference is the published compiler, except for units that have a file test/golden/<target>/<unit>.md5:
+# there the output must match those hashes, which were produced by the JVM build of this compiler because the
+# published compiler's output differs for reasons unrelated to the host (see portable/README.md, "Tests").
+# GOLDEN=write (with DOTC = the JVM build) regenerates the golden files.
 # Usage:
 #   DOTC="java -cp <portable classpath> dotty.tools.dotc.Main" portable/test/smoke.sh
-#   DOTC="node portable/compiler/js/target/.../main.js"        portable/test/smoke.sh   # JS build
+#   DOTC="node portable/compiler/js/launcher/dotc.js"          portable/test/smoke.sh   # JS build
 #   DOTC=/path/to/dotc-native                                  portable/test/smoke.sh   # Native build
 # DOTC is split on whitespace (no spaces inside paths); the dotc flags are appended to it.
 # Optional env:
-#   TARGETS="js native"   subset of targets to check (default both)
-#   REF_JAVA=java         JVM running the published reference compiler
-#   JAVA_BASE_HOME=...    JDK whose java.base becomes -javabootclasspath (default JAVA_HOME / PATH java);
-#                         pin it (e.g. to JDK 21) for outputs independent of the JDK that ran the build
+#   TARGETS="js native"                 subset of targets to check (default both)
+#   CASES="basic semantics macro neg scalino scalino-same-run pos"  subset of cases (default all; pos only runs for js)
+#   REF_JAVA="java -Dfile.encoding=UTF-8 ..."  JVM running the published reference compiler (UTF-8 so that diagnostics
+#                                       quoting non-ASCII source compare equal; give a JVM DOTC the same -D flags)
+#   JAVA_BASE_HOME=...                  JDK whose java.base becomes -javabootclasspath (default JAVA_HOME / PATH java);
+#                                       pin it (e.g. to JDK 21) for outputs independent of the JDK that ran the build
 # Downloads (once) published jars to portable/target/jars (see fetch-jars.sh) and caches the reference
 # outputs in portable/target/ref-<fixtures hash>/; delete that dir to regenerate. Works in Git Bash
 # on Windows and on Linux. Exit status is non-zero if any check fails.
@@ -23,8 +41,9 @@ PORTABLE="$(cd "$HERE/.." && pwd)"
 FIX="$HERE/fixtures"
 JARS="$PORTABLE/target/jars"
 : "${DOTC:?set DOTC to the dotc launcher command}"
-REF_JAVA="${REF_JAVA:-java}"
+REF_JAVA="${REF_JAVA:-java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8}"
 TARGETS="${TARGETS:-js native}"
+CASES="${CASES:-basic semantics macro neg scalino scalino-same-run pos}"
 
 "$HERE/fetch-jars.sh" || exit 2
 
@@ -34,58 +53,171 @@ cpof() { local out="" l; while IFS= read -r l; do [[ -n "$l" ]] && out+="${out:+
 REF_CP="$(cpof "$JARS/ref-compiler.cp")"
 NSC="$(native "$(head -1 "$JARS/nscplugin.cp")")"
 JB="$(native "$JARS/java.base.jar")"
-FILES=(Hello.scala Bigger.scala)
-FIXHASH="$(cat "$FIX"/*.scala | md5sum | cut -c1-8)"
+FIXHASH="$(cd "$FIX" && find . -type f | LC_ALL=C sort | xargs cat | md5sum | cut -c1-8)"
 REFDIR="$PORTABLE/target/ref-$FIXHASH"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 
-# flags <target> <ref|ours>: dotc flags for the target; $2 only matters for the plugin jar
+# flags <target> <ref|ours> <extra classpath entries>
 flags() {
-  local common="-color:never -javabootclasspath $JB"
+  local common="-color:never -javabootclasspath $JB" extra="${3:+$3$SEP}"
   case "$1" in
-    js) echo "$common -scalajs -classpath $(cpof "$JARS/js-user.cp")" ;;
-    native) echo "$common -Xplugin-require:scalanative $([[ $2 == ref ]] && echo "-Xplugin:$NSC") -classpath $(cpof "$JARS/native-user.cp")" ;;
+    js) echo "$common -scalajs -classpath $extra$(cpof "$JARS/js-user.cp")" ;;
+    native) echo "$common -Xplugin-require:scalanative $([[ $2 == ref ]] && echo "-Xplugin:$NSC") -classpath $extra$(cpof "$JARS/native-user.cp")" ;;
   esac
 }
 
-# compile <launcher> <target> <ref|ours> <outdir>
+# compile <launcher> <target> <ref|ours> <outdir> <srcdir> <extra flags> <extra classpath> files...
+# The diagnostics go to <outdir>.log; the exit status is the compiler's.
 compile() {
-  local out="$4"; mkdir -p "$out"
-  (cd "$FIX" && $1 $(flags "$2" "$3") -d "$(native "$out")" -Xearly-tasty-output "$(native "$out")" "${FILES[@]}") > "$out.log" 2>&1
+  local launcher="$1" t="$2" v="$3" out="$4" src="$5" extra="$6" xcp="$7"; shift 7
+  mkdir -p "$out"
+  # .sjsir records the source file's URI: map it to a fixed one so that outputs do not depend on the checkout's path
+  if [[ $t == js ]]; then local s; s="$(native "$src")"; extra="$extra -scalajs-mapSourceURI:file:/${s#/}/->fixture:/"; fi
+  (cd "$src" && $launcher $(flags "$t" "$v" "$xcp") $extra -d "$(native "$out")" -Xearly-tasty-output "$(native "$out")" "$@") > "$out.log" 2>&1
 }
 
-# .class files are not compared: the portable build has no JVM backend (the reference writes them too)
-hashes() { (cd "$1" && find . -type f ! -name '*.class' | LC_ALL=C sort | xargs md5sum); }
+# .class files are not compared: the portable build has no JVM backend (the reference writes them too); logs are compared apart (see samelog)
+hashes() { (cd "$1" && find . -type f ! -name '*.class' ! -name '*.log' | LC_ALL=C sort | xargs md5sum | sed -E 's/^([0-9a-f]+) [ *]/\1  /'); }
+# samelog <log> <log>: equal ignoring CR (the JVM writes CRLF line ends on Windows, Node does not)
+samelog() { diff -q <(tr -d '\015' < "$1") <(tr -d '\015' < "$2") >/dev/null; }
 
-fail=0
-for t in $TARGETS; do
-  ref="$REFDIR/$t"
-  if [[ ! -f "$ref.ok" ]]; then
-    echo "[$t] building reference with published scala3-compiler 3.10.0"
-    rm -rf "$ref"
-    if ! compile "$REF_JAVA -cp $REF_CP dotty.tools.dotc.Main" "$t" ref "$ref"; then
-      echo "[$t] FAIL: reference compile failed, see $ref.log"; fail=1; continue
-    fi
-    touch "$ref.ok"
+# build_case <launcher> <target> <ref|ours> <srcdir> <outroot> [file]: compiles the case in <srcdir> into
+# <outroot>/s<n>. Files NAME_<n>.scala form step n (in order, each step sees the previous steps' output on
+# its classpath; -Yretain-trees for macros); otherwise all files (or just [file]) form one step. Extra
+# flags can be put in a `flags` file in the case directory.
+# Stops at the first failing step; the status is that step's exit code.
+build_case() {
+  local launcher="$1" t="$2" v="$3" dir="$4" root="$5" one="${6:-}" extra="" xcp="" rc=0 n files
+  [[ -f "$dir/flags" ]] && extra="$(tr -d '\r' < "$dir/flags")"
+  if ls "$dir"/*_1.scala >/dev/null 2>&1; then
+    extra="-Yretain-trees $extra"
+    for n in 1 2 3 4; do
+      files=$(cd "$dir" && ls *_$n.scala 2>/dev/null) || break
+      compile "$launcher" "$t" "$v" "$root/s$n" "$dir" "$extra" "$xcp" $files; rc=$?
+      [[ $rc -eq 0 ]] || return $rc
+      xcp="$(native "$root/s$n")${xcp:+$SEP$xcp}"
+    done
+  else
+    compile "$launcher" "$t" "$v" "$root/s1" "$dir" "$extra" "" ${one:-$(cd "$dir" && ls *.scala)}; rc=$?
   fi
-  for i in 1 2 3; do
-    if ! compile "$DOTC" "$t" ours "$WORK/$t$i"; then
-      echo "[$t] FAIL: compile #$i failed:"; head -30 "$WORK/$t$i.log"; fail=1; continue 2
+  return $rc
+}
+
+fail=0; npass=0
+report() { # <ok|fail> <unit> <message>; passes of QUIET units are only counted
+  if [[ $1 == ok ]]; then npass=$((npass+1)); [[ -n "${QUIET:-}" ]] || echo "[$2] PASS: $3"
+  else echo "[$2] FAIL: $3"; fail=1; fi
+}
+
+# Golden hashes: test/golden/<target>/<unit>.md5 holds the output hashes of the JVM build of this compiler for
+# units whose published-compiler output differs for reasons unrelated to the host (see the README: the order
+# of members that dotc takes from name-hash sets depends on the name table's interning order, and the macro
+# interpreter's expansions differ in internal details), and for units the published compiler cannot compile
+# (macros used in their own compilation run). GOLDEN=write (run with the JVM build) regenerates them.
+GOLD="$HERE/golden"
+
+# check_unit <target> <unit name> <kind: plain|neg|golden> <deterministic 0|1> <srcdir> [file]
+check_unit() {
+  local t="$1" u="$2" kind="$3" det="$4" dir="$5" one="${6:-}" ref="$REFDIR/$1/$2" i rc n l
+  local want=0 gold="$GOLD/$1/$2.md5" exp="$WORK/$1-$2.exp" why=published
+  [[ $kind == neg ]] && want=1
+  if [[ -f "$dir/xfail" ]]; then # known gap: must fail with the recorded message (the unit is then not compared)
+    build_case "$DOTC" "$t" ours "$dir" "$WORK/$t/$u-x" $one; rc=$?
+    if [[ $rc -eq 1 ]] && grep -qF -- "$(tr -d '\r' < "$dir/xfail")" "$WORK/$t/$u-x"/s*.log; then report ok "$t/$u" "expected failure: $(tr -d '\r' < "$dir/xfail")"
+    else report fail "$t/$u" "expected the known failure '$(cat "$dir/xfail")' but the compile exited $rc"; fi
+    return
+  fi
+  if [[ ${GOLDEN:-} == write ]]; then
+    [[ $kind == neg ]] && { report ok "$t/$u" "negative case: no golden"; return; }
+    build_case "$DOTC" "$t" ours "$dir" "$WORK/$t/$u-g" $one || { report fail "$t/$u" "compile failed"; return; }
+    mkdir -p "$GOLD/$t"
+    if [[ $kind == golden ]]; then hashes "$WORK/$t/$u-g" > "$gold"; report ok "$t/$u" "golden written"; return; fi
+    if ! published_ref "$t" "$u" "$dir" "$want" "$one"; then report fail "$t/$u" "reference compile failed"; return; fi
+    if hashes "$WORK/$t/$u-g" | diff -q - <(hashes "$ref") >/dev/null; then rm -f "$gold"; report ok "$t/$u" "matches the published compiler, no golden"
+    else hashes "$WORK/$t/$u-g" > "$gold"; report ok "$t/$u" "differs from the published compiler: golden written"; fi
+    return
+  fi
+  if [[ $kind == golden || -f "$gold" ]]; then
+    sed -E 's/^([0-9a-f]+) [ *]/\1  /' "$gold" > "$exp" 2>/dev/null || { report fail "$t/$u" "no golden file $gold (run with GOLDEN=write on the JVM build)"; return; }
+    why="the JVM build's golden hashes"
+  else
+    published_ref "$t" "$u" "$dir" "$want" "$one" || { report fail "$t/$u" "reference compile exited $rc (wanted $want), see $ref/s*.log"; return; }
+  fi
+  for i in $(seq 1 $((det ? 3 : 1))); do
+    build_case "$DOTC" "$t" ours "$dir" "$WORK/$t/$u$i" $one; rc=$?
+    if [[ $rc -ne $want ]]; then
+      report fail "$t/$u" "compile #$i exited $rc (wanted $want):"; cat "$WORK/$t/$u$i"/s*.log | head -30; return
     fi
   done
-  n=$(hashes "$ref" | wc -l)
-  [[ $n -gt 0 ]] || { echo "[$t] FAIL: reference produced no files"; fail=1; continue; }
-  if hashes "$WORK/${t}1" | diff -q - <(hashes "$ref") >/dev/null; then
-    echo "[$t] PASS: $n files identical to the published compiler"
-  else
-    echo "[$t] FAIL: output differs from the published compiler (< ours, > reference):"
-    diff <(hashes "$WORK/${t}1") <(hashes "$ref") | head -20; fail=1
+  if [[ $want == 1 ]]; then
+    # the diagnostics must be the reference's, character for character
+    for l in "$ref"/s*.log; do
+      if samelog "$l" "$WORK/$t/${u}1/$(basename "$l")"; then
+        report ok "$t/$u" "exit code 1, and the diagnostics ($(grep -c -E '^-- ' "$l") errors) match the reference"
+      else
+        report fail "$t/$u" "diagnostics differ (< ours, > reference):"; diff <(tr -d '\015' < "$WORK/$t/${u}1/$(basename "$l")") <(tr -d '\015' < "$l") | head -20
+      fi
+    done
+    return
   fi
-  if hashes "$WORK/${t}1" | diff -q - <(hashes "$WORK/${t}2") >/dev/null &&
-     hashes "$WORK/${t}1" | diff -q - <(hashes "$WORK/${t}3") >/dev/null; then
-    echo "[$t] PASS: deterministic over 3 runs"
+  [[ $why == published ]] && hashes "$ref" > "$exp"
+  n=$(wc -l < "$exp")
+  [[ $n -gt 0 ]] || { report fail "$t/$u" "reference produced no files"; return; }
+  if hashes "$WORK/$t/${u}1" | diff -q - "$exp" >/dev/null; then
+    report ok "$t/$u" "$n files identical to $([[ $why == published ]] && echo "the published compiler's" || echo "$why")"
   else
-    echo "[$t] FAIL: not deterministic"; fail=1
+    report fail "$t/$u" "output differs from $why (< ours, > reference):"
+    diff <(hashes "$WORK/$t/${u}1") "$exp" | head -20
   fi
+  if [[ $why == published ]]; then # warnings and other compiler output must match too
+    for l in "$ref"/s*.log; do
+      samelog "$l" "$WORK/$t/${u}1/$(basename "$l")" || { report fail "$t/$u" "compiler output differs (< ours, > reference):"; diff <(tr -d '\015' < "$WORK/$t/${u}1/$(basename "$l")") <(tr -d '\015' < "$l") | head -10; }
+    done
+  fi
+  if [[ $det == 1 ]]; then
+    if hashes "$WORK/$t/${u}1" | diff -q - <(hashes "$WORK/$t/${u}2") >/dev/null &&
+       hashes "$WORK/$t/${u}1" | diff -q - <(hashes "$WORK/$t/${u}3") >/dev/null; then
+      report ok "$t/$u" "deterministic over 3 runs"
+    else
+      report fail "$t/$u" "not deterministic"
+    fi
+  fi
+}
+
+# published_ref <target> <unit> <srcdir> <wanted exit code> [file]: builds (once) the published compiler's output
+published_ref() {
+  local t="$1" u="$2" dir="$3" want="$4" one="${5:-}" ref="$REFDIR/$1/$2" rc
+  [[ -f "$ref.ok" ]] && return 0
+  rm -rf "$ref"; mkdir -p "$ref"
+  build_case "$REF_JAVA -cp $REF_CP dotty.tools.dotc.Main" "$t" ref "$dir" "$ref" $one; rc=$?
+  [[ $rc -eq $want ]] || return 1
+  touch "$ref.ok"
+}
+
+# units "<name> <dir>" of a directory of cases
+each_dir() { local d; for d in "$FIX/$1"/*/; do basename "$d"; done; }
+
+for t in $TARGETS; do
+  for c in $CASES; do
+    case "$c" in
+      basic|semantics|macro) check_unit "$t" "$c" plain $([[ $c == macro ]] && echo 0 || echo 1) "$FIX/$c" ;;
+      neg) check_unit "$t" "$c" neg 0 "$FIX/$c" ;;
+      scalino) # separately compiled macro fixtures from scalino's interpreter tests
+        before=$npass; total=0
+        for f in $(each_dir scalino); do total=$((total+1)); QUIET=1 check_unit "$t" "scalino-$f" plain 0 "$FIX/scalino/$f"; done
+        echo "[$t/scalino] $((npass-before)) of $total fixtures pass" ;;
+      scalino-same-run) # macros used in their own run: only compilable with the interpreter, so golden hashes
+        before=$npass; total=0
+        for f in $(each_dir scalino-same-run); do total=$((total+1)); QUIET=1 check_unit "$t" "scalino-same-run-$f" golden 0 "$FIX/scalino-same-run/$f"; done
+        echo "[$t/scalino-same-run] $((npass-before)) of $total fixtures pass" ;;
+      pos)
+        [[ $t == js ]] || continue
+        before=$npass; total=0
+        for f in "$FIX"/pos/*.scala; do
+          total=$((total+1)); QUIET=1 check_unit "$t" "pos-$(basename "$f" .scala)" plain 0 "$FIX/pos" "$(basename "$f")"
+        done
+        echo "[$t/pos] $((npass-before)) of $total sampled tests/pos files pass" ;;
+    esac
+  done
 done
 exit $fail

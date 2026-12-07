@@ -1,5 +1,8 @@
 # Scala.js link inventory for dotc (phase 0)
 
+> **Historical record (phase 0).** This is the link-error inventory taken before any host support existed; the gaps it lists
+> have since been closed (see `../javalib-node/README.md` and `../README.md`). The numbers below are not current.
+
 What `sbt compilerJS/fastLinkJS` (Scala.js 1.22.0, Scala 3.10.0, entry `dotty.tools.portable.PortableDotcMain`)
 reports as missing from Scala.js's javalib/scalalib. No fixes are attempted here; this is the input for designing
 the zip reader, the filesystem layer, etc.
