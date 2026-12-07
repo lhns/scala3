@@ -97,6 +97,33 @@ class TreeUnpickler(reader: TastyReader,
    */
   private var roots: Set[SymDenotation] = uninitialized
 
+  /** True when this file is unpickled "detached" (see `enterDetached`):
+   *  its top-level definitions are fresh symbols that are never entered in
+   *  their package's scope and never registered as companions of the
+   *  same-named symbols already there.
+   */
+  private var detached: Boolean = false
+
+  /** The top-level definitions of all detached files, by (package class,
+   *  name), shared between the files of one overlay. Qualified references
+   *  to them (`TYPEREF`/`TERMREF` with a package prefix) must see these
+   *  symbols, not whatever the package scope has under that name.
+   */
+  private var detachedTops: mutable.Map[(Symbol, Name), Symbol] = mutable.Map.empty
+
+  /** Called for a qualified reference to a top-level name that is not (yet)
+   *  in `detachedTops`, so that the file defining it can be loaded on demand.
+   */
+  private var detachedLoad: (Symbol, Name, Context) => Unit = (_, _, _) => ()
+
+  private def detachedTop(pre: Type, name: Name)(using Context): Symbol =
+    if !detached then NoSymbol
+    else pre match
+      case pre: TermRef if pre.symbol.is(Package) =>
+        val key = (pre.symbol.moduleClass, name)
+        detachedTops.getOrElse(key, { detachedLoad(key._1, name, ctx); detachedTops.getOrElse(key, NoSymbol) })
+      case _ => NoSymbol
+
   /** The root symbols that are defined in this Tasty file. This
    *  is a subset of `roots.map(_.symbol)`.
    */
@@ -134,6 +161,20 @@ class TreeUnpickler(reader: TastyReader,
     if (rdr.isTopLevel)
       rdr.indexStats(reader.endAddr)
   }
+
+  /** Like `enter(Set.empty)`, but for a TASTy file whose top-level classes
+   *  have *another*, already-loaded definition under the same name -- e.g.
+   *  scala-native's javalib TASTy for `java.util.StringJoiner`, while the
+   *  compiler's own `java.util.StringJoiner` is the (Java-defined) JDK
+   *  class. Nothing is entered into the package scope (that would replace
+   *  the existing symbol) and companions are not linked; the resulting
+   *  symbols and trees are only reachable through `unpickle`'s result.
+   */
+  def enterDetached(tops: mutable.Map[(Symbol, Name), Symbol], load: (Symbol, Name, Context) => Unit)(using Context): Unit =
+    detached = true
+    detachedTops = tops
+    detachedLoad = load
+    enter(Set.empty)
 
   /** The unpickled trees */
   def unpickle(mode: UnpickleMode)(using Context): List[Tree] = {
@@ -477,7 +518,8 @@ class TreeUnpickler(reader: TastyReader,
           if unpicklingJava && name == tpnme.Object && (pre.termSymbol eq defn.JavaLangPackageVal) then
             defn.FromJavaObjectType
           else
-            TypeRef(pre, name)
+            val top = detachedTop(pre, name)
+            if top.exists then NamedType(pre, top) else TypeRef(pre, name)
         case TERMREF =>
           val sname = readName()
           val prefix = readType()
@@ -485,7 +527,8 @@ class TreeUnpickler(reader: TastyReader,
             case SignedName(name, sig, target) =>
               TermRef(prefix, name, prefix.member(name).atSignature(sig, target))
             case name =>
-              TermRef(prefix, name)
+              val top = detachedTop(prefix, name)
+              if top.exists then NamedType(prefix, top) else TermRef(prefix, name)
           }
         case THIS =>
           ThisType.raw(readType().asInstanceOf[TypeRef])
@@ -695,13 +738,14 @@ class TreeUnpickler(reader: TastyReader,
               newSymbol(ctx.owner, name, flags, completer, privateWithin, coord)
         }
       registerSym(start, sym)
+      if detached && ctx.owner.is(Package) then detachedTops((ctx.owner, sym.name)) = sym
       val annotOwner =
         if sym.owner.isClass then newLocalDummy(sym.owner) else sym.owner
       sym.annotations = annotFns.map(_(annotOwner))
       if sym.isOpaqueAlias then sym.setFlag(Deferred)
       val isScala2MacroDefinedInScala3 = flags.is(Macro, butNot = Inline) && flags.is(Erased)
       ctx.owner match {
-        case cls: ClassSymbol if !isScala2MacroDefinedInScala3 || cls == defn.StringContextClass =>
+        case cls: ClassSymbol if !(detached && cls.is(Package)) && (!isScala2MacroDefinedInScala3 || cls == defn.StringContextClass) =>
           // Enter all members of classes that are not Scala 2 macros.
           //
           // For `StringContext`, enter `s`, `f` and `raw`
@@ -997,7 +1041,7 @@ class TreeUnpickler(reader: TastyReader,
             // be missing from the Tasty file. So we check explicitly for that.
             def isCodefined = roots.contains(companion.denot) == seenRoots.contains(companion)
 
-            if (companion.exists && isCodefined) sym.registerCompanion(companion)
+            if (companion.exists && isCodefined && !detached) sym.registerCompanion(companion)
             TypeDef(readTemplate(using localCtx))
           }
           else {
@@ -1352,8 +1396,10 @@ class TreeUnpickler(reader: TastyReader,
 
       def completeSelect(name: Name, sig: Signature, target: Name): Select =
         val qual = readTree()
+        val top = if detached then detachedTop(qual.tpe, name) else NoSymbol
         val denot =
-          if unpicklingJava && name == tpnme.Object && qual.symbol == defn.JavaLangPackageVal then
+          if top.exists then top.denot
+          else if unpicklingJava && name == tpnme.Object && qual.symbol == defn.JavaLangPackageVal then
             defn.FromJavaObjectSymbol.denot
           else
             val qualType = qual.tpe.widenIfUnstable
