@@ -103,7 +103,7 @@ object Scanners {
   }
 
   abstract class ScannerCommon(source: SourceFile, limit: Offset = -1)(using Context) extends CharArrayReader with TokenData {
-    val buf: Array[Char] = source.content
+    val buf: Array[Char] = source.content()
     val endIdx = if limit >= 0 && limit < buf.length then limit else buf.length
     def nextToken(): Unit
 

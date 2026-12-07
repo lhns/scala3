@@ -98,10 +98,12 @@ private[io] abstract class ZipArchive(override val jpath: JPath) extends Abstrac
 /** ''Note:  This library is considered experimental and should not be used unless you know what you are doing.'' */
 private[io] final class FileZipArchive(jpath: JPath, release: String) extends ZipArchive(jpath) {
   private def openZipFile(): ZipFile = try {
-    if file.nn.getName.endsWith(".jar") then
-      new JarFile(file, true, ZipFile.OPEN_READ, if release == "" then Runtime.version() else Runtime.Version.parse(release))
-    else
-      new ZipFile(file)
+    // The multi-release-jar-aware `JarFile(File, Boolean, Int, Runtime.Version)` constructor
+    // upstream is dropped: `Runtime.Version` needs a real JVM (no Scala Native port, confirmed
+    // absent from `vendor/scala-native`'s `java.lang.Runtime`). Always uses the plain `ZipFile`
+    // constructor instead -- `release`-specific classfile variants inside a multi-release jar
+    // won't be selected, but the jar still reads.
+    new ZipFile(file)
   } catch {
     case ioe: IOException => throw new IOException("Error accessing " + file.nn.getPath, ioe)
   }

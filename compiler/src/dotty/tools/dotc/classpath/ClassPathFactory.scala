@@ -9,7 +9,7 @@ import dotty.tools.dotc.core.Contexts.*
 import dotty.tools.dotc.interactive.LogicalSourcePath
 import dotty.tools.dotc.interactive.LogicalPackage
 
-import java.net.{MalformedURLException, URI, URISyntaxException, URL}
+import java.net.{URI, URISyntaxException}
 import java.nio.file.Files
 import java.util.jar.{Attributes, JarInputStream}
 
@@ -71,7 +71,7 @@ class ClassPathFactory(precomputedSourcePackages: Option[LogicalPackage] = None)
         for
           file <- files
           a <- expandManifestPath(file.path)
-          path = java.nio.file.Paths.get(a.toURI())
+          path = java.nio.file.Paths.get(a)
           if Files.exists(path)
         yield
           ClassPathFactory.newClassPath(AbstractFile.getFile(path).nn) // .nn ok because of Files.exists(path)
@@ -86,14 +86,14 @@ class ClassPathFactory(precomputedSourcePackages: Option[LogicalPackage] = None)
   /** Expand manifest jar classpath entries: these are either urls, or paths
    *  relative to the location of the jar.
    */
-  private def expandManifestPath(jarPath: String): List[URL] =
-    def specToURL(spec: String, basedir: Directory): Option[URL] =
+  private def expandManifestPath(jarPath: String): List[URI] =
+    def specToURL(spec: String, basedir: Directory): Option[URI] =
       try
         val uri = new URI(spec)
-        if uri.isAbsolute then Some(uri.toURL)
-        else Some(basedir.resolve(Path(spec)).toURL)
+        if uri.isAbsolute then Some(uri)
+        else Some(basedir.resolve(Path(spec)).toURI)
       catch
-        case _: MalformedURLException | _: URISyntaxException => None
+        case _: URISyntaxException => None
 
     val file = File(jarPath)
     if !file.isFile then
@@ -111,7 +111,7 @@ class ClassPathFactory(precomputedSourcePackages: Option[LogicalPackage] = None)
         val attrs = m.getMainAttributes.asInstanceOf[java.util.Map[Attributes.Name, String]]
         attrs.get(Attributes.Name.CLASS_PATH) match
           case cp: String if cp.trim().nonEmpty =>
-            cp.split("\\s+").toList.map(elem => specToURL(elem, baseDir).getOrElse((baseDir / elem).toURL))
+            cp.split("\\s+").toList.map(elem => specToURL(elem, baseDir).getOrElse((baseDir / elem).toURI))
           case _ => Nil
 }
 

@@ -3,7 +3,7 @@ package dotty.tools.dotc.classpath
 import dotty.tools.io.{AbstractFile, FileExtension}
 import FileUtils.*
 
-import java.net.{URI, URL}
+import java.net.URI
 
 case class VirtualDirectoryClassPath(dir: AbstractFile) extends ClassPath with DirectoryLookup[BinaryFileEntry] {
   type F = AbstractFile
@@ -19,7 +19,7 @@ case class VirtualDirectoryClassPath(dir: AbstractFile) extends ClassPath with D
   def toAbstractFile(f: AbstractFile): AbstractFile = f
   def isPackage(f: AbstractFile): Boolean = f.isPackage
 
-  override def asURLs: Seq[URL] = dir.toURL.toSeq
+  override def asURLs: Seq[URI] = dir.toURL.toSeq
 
   override def findClassFile(className: String): Option[AbstractFile] = {
     dir.lookupPath(className, '.', lastSuffix = FileExtension.Class.withDot, directory = false)

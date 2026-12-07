@@ -7,6 +7,7 @@ import java.nio.channels.ClosedByInterruptException
 
 import dotty.tools.dotc.classpath.{ClassPath, ClassRepresentation, PackageNameUtils}
 import dotty.tools.io.AbstractFile
+import dotty.tools.dotc.core.SymExtensions.symExtensions
 
 import Contexts.*, Symbols.*, Flags.*, SymDenotations.*, Types.*, Scopes.*, Names.*
 import NameOps.*

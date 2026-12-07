@@ -4,7 +4,7 @@
 package dotty.tools.dotc.classpath
 
 import java.io.File as JFile
-import java.net.{URI, URL}
+import java.net.URI
 import java.nio.file.{FileSystems, Files}
 import dotty.tools.dotc.classpath.PackageNameUtils.{packageContains, separatePkgAndClassNames}
 import dotty.tools.io.{AbstractFile, PlainFile}
@@ -97,24 +97,18 @@ trait JFileDirectoryLookup[FileEntryType] extends DirectoryLookup[FileEntryType]
   protected def toAbstractFile(f: JFile): AbstractFile = f.toPath.toPlainFile
   protected def isPackage(f: JFile): Boolean = f.isPackage
 
-  override def asURLs: Seq[URL] = Seq(dir.toURI.toURL)
+  override def asURLs: Seq[URI] = Seq(dir.toURI)
 }
 
 object JrtClassPath {
-  import java.nio.file.*, java.net.URI, scala.util.Properties
-  def apply(release: Option[String]): Option[ClassPath] =
-    // Longer term we'd like an official API for this in the JDK
-    // Discussion: http://mail.openjdk.java.net/pipermail/compiler-dev/2018-March/thread.html#11738
-    release match
-      case Some(v) if v.toInt < Runtime.version().feature() =>
-        try
-          val ctSym = Paths.get(Properties.javaHome).resolve("lib").resolve("ct.sym")
-          if (Files.notExists(ctSym)) None
-          else Some(new CtSymClassPath(ctSym, v.toInt))
-        catch case _: Exception => None
-      case _ =>
-        try Some(new JrtClassPath(FileSystems.getFileSystem(URI.create("jrt:/"))))
-        catch case _: ProviderNotFoundException | _: FileSystemNotFoundException => None
+  // Always `None` on this toolchain: the `jrt:/` virtual filesystem this whole object is built
+  // around doesn't exist without a real JDK install (see docs/findings.md's "Blocker 1" -- the
+  // `-javabootclasspath`/extracted `java.base.jar` workaround bypasses this entirely), and
+  // `Runtime.version()` needs a real JVM too (no Scala Native port, confirmed absent from
+  // `vendor/scala-native`'s `java.lang.Runtime`). `PathResolver.scala`'s own caller comment
+  // already documents this as one of several classpath sources tried "if available" -- `None`
+  // is exactly the already-intended fallback here, not a behavior change.
+  def apply(release: Option[String]): Option[ClassPath] = None
   end apply
 }
 
@@ -183,7 +177,7 @@ final class JrtClassPath(fs: java.nio.file.FileSystem) extends ClassPath {
   override def classes(inPackage: String): Iterable[BinaryFileEntry] =
     classesByName(inPackage).values
 
-  override def asURLs: Seq[URL] = Seq(new URI("jrt:/").toURL)
+  override def asURLs: Seq[URI] = Seq(new URI("jrt:/"))
 
   override def findClassFile(className: String): Option[AbstractFile] =
     val (pkg, cls) = separatePkgAndClassNames(className)

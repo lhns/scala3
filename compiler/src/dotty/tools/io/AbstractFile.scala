@@ -9,7 +9,7 @@ import java.io.{
   IOException, InputStream, OutputStream, BufferedOutputStream,
   ByteArrayOutputStream
 }
-import java.net.URL
+import java.net.{URI, URL}
 import java.nio.file.{FileAlreadyExistsException, Files, Paths}
 
 /**
@@ -117,7 +117,7 @@ abstract class AbstractFile extends dotty.tools.dotc.interfaces.AbstractFile {
   def output: OutputStream
 
   /** URL of the file if available. */
-  def toURL: Option[URL]
+  def toURL: Option[URI]
 
   /** Returns contents of file (if applicable) in a Char array.
    *  warning: use `Global.getSourceFile()` to use the proper

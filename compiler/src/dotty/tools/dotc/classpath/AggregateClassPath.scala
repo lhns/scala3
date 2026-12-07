@@ -4,7 +4,7 @@
 package dotty.tools
 package dotc.classpath
 
-import java.net.URL
+import java.net.URI
 import dotc.util
 
 import dotty.tools.io.AbstractFile
@@ -29,7 +29,7 @@ case class AggregateClassPath(aggregates: Seq[ClassPath]) extends ClassPath {
     packageIndex.getOrElseUpdate(pkg, aggregates.filter(_.hasPackage(pkg)))
   }
 
-  override def asURLs: Seq[URL] = aggregates.flatMap(_.asURLs)
+  override def asURLs: Seq[URI] = aggregates.flatMap(_.asURLs)
 
   override def packages(inPackage: String): Iterable[String] =
     aggregates.flatMap(_.packages(inPackage)).distinct

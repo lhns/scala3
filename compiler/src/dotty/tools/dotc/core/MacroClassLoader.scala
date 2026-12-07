@@ -3,8 +3,6 @@ package dotty.tools.dotc.core
 import dotty.tools.dotc.core.Contexts.*
 import dotty.tools.dotc.core.Mode
 import dotty.tools.dotc.util.Property
-import dotty.tools.dotc.reporting.trace
-import dotty.tools.dotc.classpath.ClassPath
 
 object MacroClassLoader {
 
@@ -24,21 +22,12 @@ object MacroClassLoader {
   def init(ctx: FreshContext): ctx.type =
     ctx.setProperty(MacroClassLoaderKey, makeMacroClassLoader(using ctx))
 
-  private def makeMacroClassLoader(using Context): ClassLoader = trace("new macro class loader") {
-    val urls: List[java.net.URL] =
-      def settingsUrls: List[java.net.URL] =
-        val entries = ClassPath.expandPath(ctx.settings.classpath.value, expandStar=true)
-        entries.map(cp => java.nio.file.Paths.get(cp).toUri.toURL).toList
-
-      if ctx.mode.is(Mode.Interactive) then
-        try
-          ctx.platform.classPath.asURLs.toList
-        catch
-          case _: IllegalStateException =>
-            settingsUrls
-      else
-        settingsUrls
-    val out = ctx.settings.outputDir.value.toURL // to find classes in case of suspended compilation
-    new java.net.URLClassLoader((urls ++ out.toList).toArray, getClass.getClassLoader)
-  }
+  // `java.net.URLClassLoader` needs real reflection/dynamic classloading, unsupported by this
+  // toolchain the same way `-Yreporter`'s `getConstructor` is (see Driver.scala). This value is
+  // only ever passed as a constructor parameter to `Interpreter`/`Splicer.splice` (see their own
+  // callers) -- neither ever calls `.loadClass` on it, since both are this project's own
+  // reflection-free, tree-based macro execution (see docs/findings.md, "Macro execution") -- so
+  // a real, already-existing classloader reference works just as well as constructing a new
+  // classpath-derived one.
+  private def makeMacroClassLoader(using Context): ClassLoader = getClass.getClassLoader
 }

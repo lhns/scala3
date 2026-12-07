@@ -3,7 +3,7 @@ package sbt
 
 import java.io.File
 import java.nio.file.Path
-import java.util.EnumSet
+
 import dotty.tools.dotc.ast.tpd
 import dotty.tools.dotc.core.Contexts.*
 import dotty.tools.dotc.core.Decorators.*
@@ -18,12 +18,9 @@ import dotty.tools.dotc.core.Types.*
 import dotty.tools.dotc.typer.Applications.*
 import dotty.tools.dotc.util.{NoSourcePosition, SrcPos}
 import dotty.tools.io
-import dotty.tools.io.AbstractFile
-import xsbti.UseScope
-import xsbti.api.DependencyContext
-import xsbti.api.DependencyContext.*
+import dotty.tools.io.{AbstractFile, PlainFile, ZipArchive, NoAbstractFile, FileExtension}
+import DependencyContext.*
 
-import scala.jdk.CollectionConverters.*
 import scala.collection.{Set, mutable}
 import scala.compiletime.uninitialized
 
@@ -183,11 +180,15 @@ trait AbstractExtractDependenciesCollector(rec: DependencyRecorder) extends tpd.
         rec.addClassDependency(parent.tpe.classSymbol, depContext)
     }
 
-  // Only reference DependencyByMacroExpansion if it an be found on the classpath,
-  // as it was added later to the zinc.apiinfo DependencyContext enum
-  // e.g. pre 1.10.x sbt would throw java.lang.NoSuchFieldError errors here
-  lazy val allowsDependencyByMacroExpansion =
-    classOf[DependencyContext].getFields().exists(_.getName() == "DependencyByMacroExpansion")
+  // Upstream reflectively probes the real `xsbti.api.DependencyContext` (an
+  // external zinc enum, added a `DependencyByMacroExpansion` case only in
+  // later zinc releases) to stay compatible with older sbt/zinc on the
+  // classpath. `DependencyContext` here is this project's own local
+  // stand-in (see sbt/DependencyTypes.scala's own doc comment) -- it always
+  // has this case, and general reflection (`Class#getFields`) isn't
+  // supported by this toolchain anyway (see docs/findings.md's reflection
+  // findings) -- so this is statically always true.
+  val allowsDependencyByMacroExpansion = true
 
   private def addMacroDependency(trees: List[Tree])(using Context): Unit =
     if (allowsDependencyByMacroExpansion) {
@@ -434,8 +435,8 @@ class DependencyRecorder {
 
   // The two possible value of `UseScope`. To avoid unnecessary allocations,
   // we use vals here, but that means we must be careful to never mutate these sets.
-  private val DefaultScopes = EnumSet.of(UseScope.Default)
-  private val PatMatScopes = EnumSet.of(UseScope.Default, UseScope.PatMatTarget)
+  private val DefaultScopes = Set(UseScope.Default)
+  private val PatMatScopes = Set(UseScope.Default, UseScope.PatMatTarget)
 
   /** An object that maintain the set of used names and class dependencies from within a class */
   final class FoundDepsInClass {
@@ -447,15 +448,15 @@ class DependencyRecorder {
 
     /** Each key corresponds to a class dependency used in the class.
      */
-    private val _classes = util.EqHashMap[Symbol, EnumSet[DependencyContext]]()
+    private val _classes = util.EqHashMap[Symbol, mutable.Set[DependencyContext]]()
 
     def addDependency(fromClass: Symbol, context: DependencyContext): Unit =
-      val set = _classes.getOrElseUpdate(fromClass, EnumSet.noneOf(classOf[DependencyContext]))
+      val set = _classes.getOrElseUpdate(fromClass, mutable.Set.empty[DependencyContext])
       set.add(context)
 
-    def classes: Iterator[(Symbol, EnumSet[DependencyContext])] = _classes.iterator
+    def classes: Iterator[(Symbol, mutable.Set[DependencyContext])] = _classes.iterator
 
-    def names: Iterator[(Name, EnumSet[UseScope])] = _names.iterator
+    def names: Iterator[(Name, Set[UseScope])] = _names.iterator
 
     private[DependencyRecorder] def recordName(name: Name, includeSealedChildren: Boolean): Unit = {
       if (includeSealedChildren)
@@ -469,7 +470,7 @@ class DependencyRecorder {
       names.foreach { case (name, scopes) =>
         builder.append(name.mangledString)
         builder.append(" in [")
-        scopes.forEach(scope => builder.append(scope.toString))
+        scopes.foreach(scope => builder.append(scope.toString))
         builder.append("]")
         builder.append(", ")
       }
@@ -481,7 +482,7 @@ class DependencyRecorder {
       classes.foreach { case (clazz, scopes) =>
         builder.append(clazz.toString)
         builder.append(" in [")
-        scopes.forEach(scope => builder.append(scope.toString))
+        scopes.foreach(scope => builder.append(scope.toString))
         builder.append("]")
         builder.append(", ")
       }
@@ -509,7 +510,7 @@ class DependencyRecorder {
           foundDeps.names.foreach: (usedName, scopes) =>
             cb.usedName(className, usedName.toString, scopes)
           for (toClass, deps) <- foundDeps.classes do
-            for dep <- deps.asScala do
+            for dep <- deps do
               recordClassDependency(cb, clazz, toClass, dep, siblingClassfiles)
     clear()
 

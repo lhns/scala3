@@ -7,7 +7,7 @@ package dotty.tools
 package io
 
 import java.io.{InputStream, OutputStream}
-import java.net.URL
+import java.net.URI
 import java.nio.file.{InvalidPathException, Paths}
 
 /** ''Note:  This library is considered experimental and should not be used unless you know what you are doing.'' */
@@ -33,11 +33,26 @@ class PlainFile(givenPath: Path) extends AbstractFile {
   override def container: Option[AbstractFile] = Some(new PlainFile(givenPath.parent))
   override def input: InputStream = givenPath.toFile.inputStream()
   override def output: OutputStream = givenPath.toFile.outputStream()
-  override def toURL: Option[URL] = Some(jpath.toUri.toURL)
+  override def toURL: Option[URI] = Some(jpath.toUri)
 
-  override def hashCode(): Int = System.identityHashCode(path)
+  // Upstream used `System.identityHashCode(absolutePath)` + `eq`, relying on
+  // `String#intern()` to canonicalize equal paths to the same object. That
+  // invariant doesn't hold on Scala Native, whose `String.intern()` is a
+  // no-op stub (`def intern(): _String = this`, javalib/.../String.scala) --
+  // it never deduplicates, so two `PlainFile`s built from equal paths get
+  // non-`eq` "interned" strings and (via the raw-address-based default
+  // identityHashCode, runtime/Object.scala's `__hashCode`) effectively random
+  // hash codes. That broke `NirCodeGen.scala`'s
+  // `generatedDefns.groupBy(defn => getFileFor(...))`: instead of one group
+  // per output file, every `Defn` landed in its own spurious singleton group,
+  // and only whichever group a `Map` happened to iterate last actually got
+  // written -- silently truncating/overwriting every other group's content,
+  // non-deterministically per process run. Plain value equality on
+  // `absolutePath` is correct on every backend and isn't hostage to
+  // `intern()` semantics at all.
+  override def hashCode(): Int = path.hashCode()
   override def equals(that: Any): Boolean = that match {
-    case x: PlainFile => path `eq` x.path
+    case x: PlainFile => path == x.path
     case _            => false
   }
 

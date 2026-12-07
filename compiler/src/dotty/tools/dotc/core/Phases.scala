@@ -255,6 +255,11 @@ object Phases {
     private var myMixinPhase: Phase = uninitialized
     private var myCountOuterAccessesPhase: Phase = uninitialized
     private var myFlattenPhase: Phase = uninitialized
+    // `backend.jvm.GenBCode` is excluded from this reduced source set
+    // entirely (its `org.scala-lang.modules:scala-asm` dependency has no
+    // Scala Native cross-build) -- there is no such phase to ever find, but
+    // TreeChecker.scala still reads `genBCodePhase` unconditionally.
+    private var myGenBCodePhase: Phase = uninitialized
     private var myCheckCapturesPhase: Phase = uninitialized
 
     private var myCheckCapturesPhaseId: PhaseId = -2
@@ -289,6 +294,7 @@ object Phases {
     final def lambdaLiftPhase: Phase = myLambdaLiftPhase
     final def countOuterAccessesPhase = myCountOuterAccessesPhase
     final def flattenPhase: Phase = myFlattenPhase
+    final def genBCodePhase: Phase = myGenBCodePhase
     final def checkCapturesPhase: Phase = myCheckCapturesPhase
     final def checkCapturesPhaseId: PhaseId = myCheckCapturesPhaseId
 
@@ -299,7 +305,11 @@ object Phases {
       myTyperPhase = phaseOfClass(classOf[TyperPhase])
       myPostTyperPhase = phaseOfClass(classOf[PostTyper])
       mySbtExtractDependenciesPhase = phaseOfClass(classOf[sbt.ExtractDependencies])
-      mySbtExtractAPIPhase = phaseOfClass(classOf[sbt.ExtractAPI])
+      // `sbt.ExtractAPI` is excluded from this reduced source set entirely
+      // (needs the rest of the real `xsbti.api.*` surface, unlike
+      // `sbt.ExtractDependencies` -- see docs/findings.md's "frontend-only
+      // smoke test" scoping) -- there is no such phase to ever find.
+      mySbtExtractAPIPhase = NoPhase
       mySetRootTreePhase = phaseOfClass(classOf[SetRootTree])
       myPicklerPhase = phaseOfClass(classOf[Pickler])
       mySpecializeInlineTraitsPhase = phaseOfClass(classOf[SpecializeInlineTraits])
@@ -323,6 +333,10 @@ object Phases {
       myFlattenPhase = phaseOfClass(classOf[Flatten])
       myExplicitOuterPhase = phaseOfClass(classOf[ExplicitOuter])
       myGettersPhase = phaseOfClass(classOf[Getters])
+      // `backend.jvm.GenBCode` is excluded from this reduced source set
+      // entirely (its `org.scala-lang.modules:scala-asm` dependency has no
+      // Scala Native cross-build) -- there is no such phase to ever find.
+      myGenBCodePhase = NoPhase
       myCheckCapturesPhase = phaseOfClass(classOf[CheckCaptures])
     }
 
@@ -584,6 +598,7 @@ object Phases {
   def mixinPhase(using Context): Phase                  = ctx.base.mixinPhase
   def lambdaLiftPhase(using Context): Phase             = ctx.base.lambdaLiftPhase
   def flattenPhase(using Context): Phase                = ctx.base.flattenPhase
+  def genBCodePhase(using Context): Phase               = ctx.base.genBCodePhase
   def checkCapturesPhase(using Context): Phase          = ctx.base.checkCapturesPhase
   def checkCapturesPhaseId(using Context): PhaseId      = ctx.base.checkCapturesPhaseId
 

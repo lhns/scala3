@@ -36,7 +36,7 @@ class LogicalSourcePath(val sourcepath: String, rootPackage: LogicalPackage)
     val pre = if (prefix.isEmpty) prefix else s"$prefix."
     pkg.packages.map(p => pre + p.name)
 
-  override def asURLs: Seq[URL] = sourcepath.split(File.pathSeparator).toIndexedSeq.map(new File(_)).map(_.toURI.toURL)
+  override def asURLs: Seq[URI] = sourcepath.split(File.pathSeparator).toIndexedSeq.map(new File(_)).map(_.toURI)
 
   /** Return the package for the given fullName, if any */
   private def findPackage(fullName: String): Option[LogicalPackage] =

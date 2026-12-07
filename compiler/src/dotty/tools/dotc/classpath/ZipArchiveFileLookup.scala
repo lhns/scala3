@@ -5,7 +5,7 @@ package dotty.tools.dotc.classpath
 
 
 import java.io.File
-import java.net.URL
+import java.net.URI
 
 import dotty.tools.io.AbstractFile
 import FileUtils.*
@@ -19,7 +19,7 @@ trait ZipArchiveFileLookup[FileEntryType] extends ClassPath {
   val zipFile: File
   val release: String
 
-  override def asURLs: Seq[URL] = Seq(zipFile.toURI.toURL)
+  override def asURLs: Seq[URI] = Seq(zipFile.toURI)
 
   private val archive = AbstractFile.getDirectory(zipFile.toPath, release).nn
 

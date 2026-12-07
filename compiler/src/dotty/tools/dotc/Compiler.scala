@@ -7,7 +7,6 @@ import typer.{TyperPhase, RefChecks}
 import parsing.Parser
 import Phases.Phase
 import transform.*
-import backend.jvm.GenBCode
 import localopt.{StringInterpolatorOpt, DropForMap}
 
 /** The central class of the dotc compiler. The job of a compiler is to create
@@ -38,7 +37,6 @@ class Compiler {
          CheckShadowing()) ::       // Check for shadowed elements
     List(new YCheckPositions) ::    // YCheck positions
     List(new sbt.ExtractDependencies) :: // Sends information on classes' dependencies to sbt via callbacks
-    List(new semanticdb.ExtractSemanticInfo) :: // Extract info into .semanticdb files
     List(new PostTyper) ::          // Additional checks and cleanups after type checking
     List(new UnrollDefinitions) ::  // Unroll annotated methods if detected in PostTyper
     List(new sjs.PrepJSInterop) ::  // Additional checks and transformations for Scala.js (Scala.js only)
@@ -51,7 +49,6 @@ class Compiler {
   /** Phases dealing with TASTY tree pickling and unpickling */
   protected def picklerPhases: List[List[Phase]] =
     List(new Pickler) ::                    // Generate TASTY info
-    List(new sbt.ExtractAPI) ::             // Sends a representation of the API of classes to sbt via callbacks
     List(new Inlining) ::                   // Inline and execute macros
     List(new PostInlining) ::               // Add mirror support for inlined code
     List(new Staging) ::                    // Check staging levels and heal staged types
@@ -92,7 +89,6 @@ class Compiler {
     List(new cc.Setup) ::            // Preparations for check captures phase, enabled under captureChecking
     List(new cc.CheckCaptures) ::    // Check captures, enabled under captureChecking
     List(CheckUnused.PostPatMat()) :: // Check for unused elements and report
-    List(new semanticdb.AppendDiagnostics) :: // Attach warnings to extracted SemanticDB and write to .semanticdb file
     List(new ElimOpaque,             // Turn opaque into normal aliases
          new sjs.ExplicitJSClasses,  // Make all JS classes explicit (Scala.js only)
          new ExplicitOuter,          // Add accessors to outer classes from nested ones.
@@ -148,14 +144,20 @@ class Compiler {
          new ExpandPrivate,          // Widen private definitions accessed from nested classes
          new RestoreScopes,          // Repair scopes rendered invalid by moving definitions in prior phases of the group
          new SelectStatic,           // get rid of selects that would be compiled into GetStatic
+         new CollectEntryPoints,     // Collect all entry points and save them in the context
          new sjs.JUnitBootstrappers, // Generate JUnit-specific bootstrapper classes for Scala.js (not enabled by default)
          new RepeatableAnnotations) :: // Aggregate repeatable annotations
     Nil
 
-  /** Generate the output of the compilation */
+  /** Generate the output of the compilation.
+   *
+   *  Only `backend.sjs.GenSJSIR` (active with `-scalajs`) is built in:
+   *  `backend.jvm.GenBCode`'s `org.scala-lang.modules:scala-asm` dependency has
+   *  no Scala Native cross-build. Native output comes from the nscplugin phases
+   *  instead (see plugins/Plugins.scala).
+   */
   protected def backendPhases: List[List[Phase]] =
     List(new backend.sjs.GenSJSIR) :: // Generate .sjsir files for Scala.js (not enabled by default)
-    List(new GenBCode) ::             // Generate JVM bytecode
     Nil
 
   // TODO: Initially InitialRunId - 1, so that the first nextRunId call would return InitialRunId

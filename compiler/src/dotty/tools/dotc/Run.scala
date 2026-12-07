@@ -39,7 +39,6 @@ import dotty.tools.dotc.transform.MegaPhase
 import dotty.tools.dotc.transform.Pickler
 import dotty.tools.dotc.transform.Pickler.AsyncTastyHolder
 import dotty.tools.dotc.util.chaining.*
-import java.util.{Timer, TimerTask}
 
 /** A compiler run. Exports various methods to compile source files */
 class Run(comp: Compiler, ictx: Context)
@@ -520,16 +519,15 @@ extends ImplicitRunInfo, ConstraintRunInfo, cc.CaptureRunInfo {
   /** Period between progress reports, in ms */
   private inline val printProgressPeriod = 10000
 
-  /** Shows progress if debugPrintProgress is true */
-  private def showProgress(proc: => Unit)(using Context): Unit =
-    if !debugPrintProgress then proc
-    else
-      val watchdog = new TimerTask:
-        def run() = println(i"[compiling $units]")
-      try
-        new Timer().schedule(watchdog, printProgressPeriod, printProgressPeriod)
-        proc
-      finally watchdog.cancel()
+  /** Shows progress if debugPrintProgress is true.
+   *
+   *  The `Timer`/`TimerTask`-based periodic progress printer upstream is dropped: `debugPrintProgress`
+   *  is a hardcoded `false` `inline val` (this branch was already dead code, a debug-only feature
+   *  never enabled by any real build), and `java.util.Timer`/`TimerTask` need real JVM scheduling,
+   *  unsupported by this toolchain (no Scala Native port confirmed) regardless. See
+   *  docs/findings.md's "frontend-only smoke test" scoping.
+   */
+  private def showProgress(proc: => Unit)(using Context): Unit = proc
 
   private sealed trait PrintedTree
   private /*final*/ case class SomePrintedTree(phase: String, tree: String) extends PrintedTree

@@ -43,6 +43,30 @@ object Symbols extends SymUtils {
   /** Tree attachment containing the identifiers in a tree as a sorted array */
   val Ids: Property.Key[Array[String]] = new Property.Key
 
+  /** Process-wide cache: does the sibling `-sources.jar` of a given binary
+   *  jar exist? `Symbol#upgradedSource`'s own per-symbol latch
+   *  (`mySourcesJarTried`) only avoids redoing this lookup for the SAME
+   *  symbol -- every other distinct top-level `ClassSymbol` backed by the
+   *  same jar (e.g. every scala/java standard-library symbol touched during ordinary
+   *  interactive typechecking shares one scala3-library_3.jar/java.base.jar)
+   *  still did its own real `Files.exists` filesystem stat for an identical
+   *  answer. Confirmed via CI (macos-x86_64 specifically -- GitHub's hosted
+   *  Intel Mac runners have dramatically slower syscalls than Linux/arm64
+   *  ones) that this redundancy alone was enough to push definition()/
+   *  completion() -- which touch many library symbols -- well past a 60s
+   *  smoke-test timeout, even though the underlying interactive session was
+   *  otherwise healthy (every other request stayed fast). Shared across all
+   *  symbols/threads for the process lifetime: a jar's sibling-sources-jar
+   *  existence can't change during a run.
+   */
+  @sharable private val sourcesJarExistsCache: java.util.concurrent.ConcurrentHashMap[java.nio.file.Path, Boolean] =
+    new java.util.concurrent.ConcurrentHashMap()
+
+  /** `jar:` URI -> source read from a sibling `-sources.jar`, see
+   *  `ClassSymbol#sourceFromSourcesJar`. */
+  @sharable private val virtualSourceCache: java.util.concurrent.ConcurrentHashMap[String, SourceFile] =
+    new java.util.concurrent.ConcurrentHashMap()
+
   /** A Symbol represents a Scala definition/declaration or a package.
    *  @param myCoord The coordinates of the symbol (a position or an index)
    *  @param id     A unique identifier of the symbol (unique per ContextBase)
@@ -316,19 +340,42 @@ object Symbols extends SymUtils {
 
       if (!denot.exists) NoSource
       else
-        valid(defTree.source) match {
-          case NoSource =>
-            valid(denot.owner.source) match {
-              case NoSource =>
-                this match {
-                  case cls: ClassSymbol      => valid(cls.sourceOfClass)
-                  case _ if denot.is(Module) => valid(denot.moduleClass.source)
-                  case _ => NoSource
-                }
-              case src => src
-            }
-          case src => src
-        }
+        val resolved =
+          valid(defTree.source) match {
+            case NoSource =>
+              valid(denot.owner.source) match {
+                case NoSource =>
+                  this match {
+                    case cls: ClassSymbol      => valid(cls.sourceOfClass)
+                    case _ if denot.is(Module) => valid(denot.moduleClass.source)
+                    case _ => NoSource
+                  }
+                case src => src
+              }
+            case src => src
+          }
+        // `resolved` can be a classpath symbol's pickled, library-build-time-
+        // relative source path -- almost always non-existent on this machine,
+        // but `SourceFile#exists` is hardcoded `true` (see `sourceOfClass`),
+        // so `valid()` above can't tell it apart from a real one; most
+        // classpath symbols reach this via `defTree.source` (interactive mode
+        // forces `-Yretain-trees`, InteractiveDriver.scala:57, so trees --
+        // and the pickled source path baked into them -- are retained even
+        // for library symbols), not via `cls.sourceOfClass`. Try to upgrade
+        // to the real file in the jar's sibling `-sources.jar` here, covering
+        // all three branches above uniformly. `resolved.file.exists` is a raw
+        // filesystem stat -- `source` itself isn't memoized, so it's on the
+        // path of every single call, not just the first. Do the stat inside
+        // `upgradedSource`'s own one-shot latch (below) instead of out here,
+        // so it -- like the jar lookup it guards -- runs at most once per
+        // top-level class. Profiling a self-hosted `scalino-dotc` compile
+        // showed 82% of samples stuck in this `access()` syscall, driven by
+        // `Inliner`/`TreeTypeMap` calling `.source` per inlined tree node.
+        if resolved.exists then
+          denot.topLevelClass match
+            case cls: ClassSymbol => cls.upgradedSource(resolved)
+            case _                => resolved
+        else resolved
     }
 
     /** A symbol related to `sym` that is defined in source code.
@@ -509,6 +556,88 @@ object Symbols extends SymUtils {
       else super.compilationUnitInfo
 
     private var mySource: SourceFile = NoSource
+
+    // One-shot latch for `upgradedSource`, kept separate from `mySource`'s
+    // own memoization: `SourceFile#exists` is hardcoded `true` for any
+    // non-`NoSource` instance (util/SourceFile.scala), so a `SourceFile`
+    // can't tell "resolved" from "resolved to a bogus path" by itself --
+    // without this latch, a symbol whose sources jar is never going to be
+    // found would redo the sources-jar lookup on every single `.source` call
+    // on any of its members instead of once.
+    private var mySourcesJarTried: Boolean = false
+    private var myUpgradedSource: SourceFile = NoSource
+
+    /** `resolved` is a classpath symbol's pickled source path (relative to
+     *  the *library's own* build-time source root, essentially never real on
+     *  this machine, but real enough to pass `Symbol.source`'s `valid()`
+     *  check since `SourceFile#exists` doesn't look at the filesystem).
+     *  Derive the sibling `-sources.jar` of the binary jar backing this
+     *  class and read the matching entry into an in-memory virtual file,
+     *  upgrading to that real file so go-to-definition/hover can resolve
+     *  into library sources instead of the bogus path silently dropping out
+     *  at `toUriOption` (`AbstractFile#exists` is a real filesystem check).
+     *  Best-effort and tried at most once per top-level class: any miss (no
+     *  such jar, no such entry, I/O failure) just keeps returning `resolved`
+     *  unchanged, same as today.
+     */
+    private[Symbols] def upgradedSource(resolved: SourceFile)(using Context): SourceFile =
+      if !mySourcesJarTried then
+        mySourcesJarTried = true
+        // `resolved.file.exists` is a real filesystem stat: only worth paying
+        // once per top-level class (latched here), not once per `.source`
+        // call -- see call site in `Symbol#source`.
+        if !resolved.file.exists then
+          val upgraded = sourceFromSourcesJar(resolved.path, associatedFile)
+          if upgraded.exists then myUpgradedSource = upgraded
+      if myUpgradedSource.exists then myUpgradedSource else resolved
+
+    private def sourceFromSourcesJar(relPath: String, file: AbstractFile | Null)(using Context): SourceFile =
+      try
+        val jarPath: java.nio.file.Path | Null = file match
+          case null => null
+          case f => f.underlyingSource match
+            case Some(zip: io.ZipArchive) => zip.jpath
+            case _ => null
+        if jarPath == null then NoSource
+        else
+          val jarFileName = jarPath.getFileName.toString
+          if !jarFileName.endsWith(".jar") || jarFileName.endsWith("-sources.jar") then NoSource
+          else
+            val sourcesJarPath = jarPath.resolveSibling(jarFileName.stripSuffix(".jar") + "-sources.jar")
+            val sourcesJarExists = sourcesJarExistsCache.computeIfAbsent(sourcesJarPath, p => java.nio.file.Files.exists(p))
+            if !sourcesJarExists then NoSource
+            else
+              // The path pickled into TASTY is relative to wherever the
+              // library was built (e.g. Mill's "<module>/src/<pkg>/X.scala"),
+              // which usually has extra leading segments a source jar's entry
+              // names don't (typically just "<pkg>/X.scala", package-relative)
+              // -- an exact match only works when the build happened to be
+              // invoked from its own source root. Try the full path first,
+              // then progressively drop leading segments (module dir(s)) down
+              // to a 2-segment package-relative suffix, and take the first
+              // that's actually in the jar.
+              val segments = relPath.stripPrefix("./").replace('\\', '/').split("/").toList
+              val candidates = segments.tails.filter(_.sizeIs >= 2).map(_.mkString("/")).toList
+              val zf = new java.util.zip.ZipFile(sourcesJarPath.toFile)
+              try
+                val found = candidates.iterator.map(c => (c, zf.getEntry(c))).find(_._2 != null)
+                found match
+                  case None => NoSource
+                  case Some((entryName, entry)) =>
+                    // Read the entry straight from the jar into an in-memory
+                    // `VirtualFile` whose path is the entry's `jar:` URI --
+                    // nothing is extracted to disk, and the editor is handed
+                    // that same URI (see PcDefinitionProvider). Memoized per
+                    // URI: `VirtualFile` has identity equality, so
+                    // `ctx.getSource` alone would re-read the entry for every
+                    // top-level class defined in the same file.
+                    val jarUri = "jar:" + sourcesJarPath.toUri.toString + "!/" + entryName
+                    virtualSourceCache.computeIfAbsent(jarUri, uri =>
+                      val in = zf.getInputStream(entry)
+                      val bytes = try in.readAllBytes() finally in.close()
+                      ctx.getSource(new io.VirtualFile(uri, bytes)))
+              finally zf.close()
+      catch case scala.util.control.NonFatal(_) => NoSource
 
     final def sourceOfClass(using Context): SourceFile = atPhaseNoLater(flattenPhase) {
       if !mySource.exists && !denot.is(Package) then
