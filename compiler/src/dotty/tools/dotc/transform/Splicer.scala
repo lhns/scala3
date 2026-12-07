@@ -394,7 +394,18 @@ object Splicer {
 
       // Interpret level -1 `Type.of[T]`
       case Apply(TypeApply(fn, quoted :: Nil), _) if fn.symbol == defn.QuotedTypeModule_of =>
-        new TypeImpl(quoted.changeNonLocalOwners(ctx.owner), SpliceScope.getCurrent)
+        // `quoted` is usually a type parameter of the macro implementation
+        // (`Type.of[T]` with `T: Type`) or a quote-pattern-bound type
+        // variable (`Type.of[t]` under `case '[List[t]] =>`): `env` binds
+        // those symbols to the concrete `Type` they were instantiated or
+        // solved to, but the tree itself still names the symbol. Substitute,
+        // as the term-quote case above does, so the resulting `Type[T]`
+        // carries the real type (it's what `case '[List[t]]` then matches).
+        val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList
+        val quoted1 =
+          if typeBindings.isEmpty then quoted
+          else new TreeTypeMap(typeMap = _.subst(typeBindings.map(_._1), typeBindings.map(_._2))).transform(quoted)
+        new TypeImpl(quoted1.changeNonLocalOwners(ctx.owner), SpliceScope.getCurrent)
 
       case _ =>
         if Interpreter.debugEnabled && tree.isInstanceOf[tpd.Apply] && tree.show.length < 60 then
