@@ -384,7 +384,8 @@ object Splicer {
         // later application (on the fully-resolved `body2`, where such
         // term-level references are already actual values, not `Ident`
         // trees) is unaffected either way and is left as-is.
-        val earlyTypeBindings = env.iterator.collect { case (sym, tp: Type) if sym.isType => (sym, tp) }.toList
+        val givenBindings = givenTypeBindings(body1)
+        val earlyTypeBindings = env.iterator.collect { case (sym, tp: Type) if sym.isType => (sym, tp) }.toList ++ givenBindings
         val body1b =
           if earlyTypeBindings.isEmpty then body1
           else
@@ -416,7 +417,7 @@ object Splicer {
         // every such binding throughout the copied tree before wrapping it,
         // the same way inlining substitutes a type parameter for its
         // argument.
-        val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList
+        val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList ++ givenBindings
         if Interpreter.debugEnabled then
           Console.err.println(s"[quoteTypeBindings] body2=${body2.show} typeBindings=${typeBindings.map((s, t) => s"$s(${System.identityHashCode(s)})->${t.show}")} fullEnvKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
         val body3 =
@@ -437,7 +438,7 @@ object Splicer {
         // solved to, but the tree itself still names the symbol. Substitute,
         // as the term-quote case above does, so the resulting `Type[T]`
         // carries the real type (it's what `case '[List[t]]` then matches).
-        val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList
+        val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList ++ givenTypeBindings(quoted)
         // Also path-dependent types (`init.Underlying`, with `init` an
         // interpreted value): see `Interpreter#resolveDependentType`.
         val (from, to) = typeBindings.unzip
