@@ -55,7 +55,7 @@ class CachingDriver private (
       case _ => false
 
   override def run(uri: URI, source: SourceFile): List[Diagnostic] =
-    if !alreadyCompiled(uri, source.content) then previousDiags = super.run(uri, source)
+    if !alreadyCompiled(uri, source.content()) then previousDiags = super.run(uri, source)
     lastCompiledURI = uri
     previousDiags
 

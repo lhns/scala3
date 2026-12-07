@@ -193,7 +193,7 @@ object InteractiveEnrichments extends CommonMtagsEnrichments:
       sym.sourcePos.span.exists && {
         val source = ctx.source
         if (source ne sym.source) && source.path == sym.source.path then
-          !source.content.startsWith(
+          !source.content().startsWith(
             sym.decodedName.toString(),
             sym.sourcePos.span.point
           )
