@@ -6,6 +6,7 @@ import java.io.{PrintWriter, StringWriter}
 import java.lang.reflect.{InvocationTargetException, Method => JLRMethod}
 
 import dotty.tools.dotc.ast.tpd
+import dotty.tools.dotc.ast.TreeTypeMap
 import dotty.tools.dotc.core.Contexts.*
 import dotty.tools.dotc.core.Decorators.*
 import dotty.tools.dotc.core.Flags.*
@@ -21,11 +22,10 @@ import dotty.tools.dotc.core.Constants.Constant
 import dotty.tools.dotc.quoted.Interpreter
 
 import dotty.tools.dotc.util.SrcPos
-import dotty.tools.io.AbstractFileClassLoader
 
 import scala.reflect.ClassTag
 
-import dotty.tools.dotc.quoted.{PickledQuotes, QuoteUtils}
+import dotty.tools.dotc.quoted.PickledQuotes
 
 import scala.quoted.Quotes
 import scala.quoted.runtime.impl.*
@@ -57,7 +57,29 @@ object Splicer {
 
             // Some parts of the macro are evaluated during the unpickling performed in quotedExprToTree
             val interpretedExpr = interpreter.interpret[Quotes => scala.quoted.Expr[Any]](tree)
-            val interpretedTree = interpretedExpr.fold(tree)(macroClosure => PickledQuotes.quotedExprToTree(macroClosure(QuotesImpl())))
+            val rawInterpretedTree = interpretedExpr.fold(tree)(macroClosure => PickledQuotes.quotedExprToTree(macroClosure(QuotesImpl())))
+            // A literal constant reached through cross-module TASTy
+            // unpickling (`resolveExternalDefTree`'s `rootTreeContaining`,
+            // for a symbol/tree that lives in a *dependency* jar rather
+            // than this run's own in-memory typer output) can come back
+            // with `NoSpan` -- unlike `-Yretain-trees`, which just keeps
+            // the original, already-positioned in-memory tree object for
+            // this run's own symbols, position info surviving a real
+            // pickle/unpickle round-trip for an arbitrary dependency's TASTy
+            // isn't guaranteed for every leaf (observed via porcupine's
+            // `sql"..."` macro: a bare `""` literal it builds as its fold's
+            // starting accumulator). Typer's own `position not set for
+            // $tree` assertion fires on *any* spliced-in tree missing a
+            // span, so backfill every such node with the macro call site's
+            // own span (the best position available -- there's no better
+            // synthetic answer for a tree with no real source of its own).
+            val interpretedTree = new tpd.TreeMap {
+              override def transform(t: Tree)(using Context): Tree =
+                val t1 = super.transform(t)
+                // `EmptyTree`/`EmptyValDef` are shared immutable singletons
+                // (no span to sensibly set, and `withSpan` on them asserts).
+                if t1.span.exists || t1.isEmpty then t1 else t1.withSpan(splicePos.span)
+            }.transform(rawInterpretedTree)
 
             checkEscapedVariables(interpretedTree, macroOwner)
           } finally {
@@ -75,6 +97,21 @@ object Splicer {
         case ex: StopInterpretation =>
           report.error(ex.msg, ex.pos)
           ref(defn.Predef_undefined).withType(ErrorType(ex.msg))
+        // `InterpretedThrow` always carries a null `getMessage` (see its
+        // definition) -- the *interpreted* exception value it wraps (an
+        // `InterpretedInstance` for a macro-defined exception class, or a
+        // real `Throwable` for a JVM one) is where the actual message
+        // lives, so unwrap it here rather than reporting a blank cause.
+        case dotty.tools.dotc.quoted.InterpretedThrow(value) =>
+          val valueMsg = value match
+            case t: Throwable if t.getMessage != null => t.getMessage
+            case other => other.toString
+          val msg =
+            em"""Failed to evaluate macro.
+                |  Caused by ${value.getClass}: $valueMsg
+              """
+          report.error(msg, spliceExpansionPos)
+          ref(defn.Predef_undefined).withType(ErrorType(msg))
         case ex: Exception =>
           val msg =
             em"""Failed to evaluate macro.
@@ -248,6 +285,8 @@ object Splicer {
     override protected  def interpretTree(tree: Tree)(implicit env: Env): Object = tree match {
       // Interpret level -1 quoted code `'{...}` (assumed without level 0 splices)
       case Apply(Select(Quote(body, _), nme.apply), _) =>
+        if Interpreter.debugEnabled then
+          Console.err.println(s"[quoteApplyCase] body.show=${body.show}")
         val body1 = body match {
           case expr: Ident if expr.symbol.isAllOf(InlineByNameProxy) =>
             // inline proxy for by-name parameter
@@ -255,14 +294,149 @@ object Splicer {
           case tree: Inlined if tree.inlinedFromOuterScope => tree.expansion
           case _ => body
         }
-        new ExprImpl(Inlined(EmptyTree, Nil, QuoteUtils.changeOwnerOfTree(body1, ctx.owner)).withSpan(body1.span), SpliceScope.getCurrent)
+        // Force every lazy field (a `DefDef`'s `.rhs`, most importantly)
+        // reachable from `body1` *now*, before any of the transformations
+        // below touch it. Mirrors what real dotc's own `PickledQuotes
+        // .unpickle` already does right after unpickling a quote ("Make
+        // sure trees and positions are fully loaded", `tree.foreachSubTree
+        // (identity)`) for the `unpickleExprV2` path -- this `body`, reached
+        // via a literal, retained-source `Quote` node instead, never went
+        // through that warm-up. Without it, a nested lambda buried in
+        // `body1` (e.g. jsoniter-scala's own `x => ${writeVal(out, 'x)}`
+        // inside `genWriteArray`) has its own lazy, TASTY-backed `.rhs`
+        // force-read for the first time much later, deep inside
+        // `changeNonLocalOwners`'s `TreeTypeMap` walk below -- which,
+        // empirically (confirmed via `SCALINO_INTERP_DEBUG=1`, which forces
+        // things via its own `.show` calls and happens to avoid this).
+        // sometimes corrupts the TASTY reader's position, crashing with a
+        // `MatchError` on a stray modifier-flag byte
+        // (`readSimpleType`/`readConstant` don't expect one, since it's only
+        // ever legal inside a modifier list, never as a standalone tree/type
+        // tag) deep in `TreeUnpickler`. Forcing everything upfront, in one
+        // coherent pass, avoids whatever ordering-sensitive state this
+        // depends on.
+        body1.foreachSubTree(identity)
+        // A quote's own body can locally declare a `val` (e.g.
+        // jsoniter-scala's `genReadCollection`'s `val x = $newBuilder`)
+        // whose *retained-tree* symbol still has its ORIGINAL, foreign,
+        // other-compilation-run owner, and (for a generic helper) an
+        // unsubstituted bare type-parameter type (`B`, not yet
+        // `ArrayBuffer[Int]`). `resolveNestedSplices` below, resolving a
+        // nested splice inside e.g. `x.addOne(${...})`'s own arguments,
+        // forces `TypedTreeCopier` to rebuild and immediately *re-typecheck*
+        // the enclosing `x.addOne(...)` Apply as soon as its args change --
+        // which re-derives `x`'s member `addOne` against that still-foreign,
+        // still-abstract symbol *before* either substitution below (at their
+        // usual, post-`resolveNestedSplices` spot) ever used to run, so the
+        // lookup genuinely failed ("undefined: x.addOne ... at inlining";
+        // confirmed via `SCALINO_INTERP_DEBUG=1`: `x`'s symbol's denotation
+        // isn't valid at the current period, and its owner is still the
+        // original, foreign `method genReadCollection`). Rebasing owners AND
+        // substituting type bindings first, on the raw retained body, means
+        // every reference `resolveNestedSplices` later touches -- including
+        // ones nested inside not-yet-evaluated `Quote`/`Splice` subtrees,
+        // like the `'x` argument to `readVal('x)` -- already carries a
+        // fresh, current-run-valid, fully-substituted symbol.
+        //
+        // The type-bindings substitution here is restricted to *type*
+        // symbols (`sym.isType`), unlike the equivalent, unfiltered one
+        // further below: `env` can also map a *term* symbol directly to a
+        // raw `Type` (a `given Type[V]` parameter, e.g. `evidence$2`, bound
+        // this way by this interpreter's own call-binding convention, not a
+        // genuine type variable). Substituting that in too here corrupts any
+        // still-unevaluated nested splice that references it as a *value*
+        // (e.g. `genNullValue[V](...)(evidence$2, ...)`): `Type#subst`
+        // replaces the whole `TermRef` with the bare `Type` itself, so the
+        // interpreter later tries to evaluate that argument expression as if
+        // it were calling the type's own class. Applying the substitution
+        // only to genuine type variables here avoids that; the unfiltered,
+        // later application (on the fully-resolved `body2`, where such
+        // term-level references are already actual values, not `Ident`
+        // trees) is unaffected either way and is left as-is.
+        val earlyTypeBindings = env.iterator.collect { case (sym, tp: Type) if sym.isType => (sym, tp) }.toList
+        val body1b =
+          if earlyTypeBindings.isEmpty then body1
+          else new TreeTypeMap(typeMap = _.subst(earlyTypeBindings.map(_._1), earlyTypeBindings.map(_._2))).transform(body1)
+        val body1c = body1b.changeNonLocalOwners(ctx.owner)
+        // The "without level 0 splices" assumption above doesn't always hold:
+        // a derivation macro can build a quote wrapping a class whose OWN
+        // method bodies are themselves splices (e.g. jsoniter-scala's
+        // generated `JsonValueCodec` anonymous class, one splice per
+        // method). Left alone, those splices' literal, unevaluated source
+        // text (still referencing this interpretation's `this`/locals) would
+        // leak verbatim into the final spliced-in tree. Resolve them here,
+        // in this same interpretation context, while `env` is still valid.
+        val body2 = resolveNestedSplices(body1c)
+        // A term-level quote pattern's bound type variable (e.g. `h` in
+        // `case '{ $head: Encoder[h] } => '{ ... contramapN[h *: EmptyTuple] ... } }`,
+        // see `Interpreter.unifyPatternType`) is bound in `env` to the real,
+        // concrete `Type` it was solved to -- but that's only an `env`
+        // entry, and this quote's own literal `body` (reused verbatim from
+        // the macro's retained source, e.g. `contramapN[h *: EmptyTuple]`'s
+        // type argument, or the nested `case h *: EmptyTuple => ...`
+        // deconstruction's own type ascriptions) still refers to `h`'s
+        // ORIGINAL symbol, not that concrete type. Left alone, that
+        // unresolved symbol reference leaks into the final spliced-in tree
+        // and surfaces downstream as a bare, unconstrained type (e.g. macro
+        // callers seeing `Encoder[h]` instead of `Encoder[Long]`). Substitute
+        // every such binding throughout the copied tree before wrapping it,
+        // the same way inlining substitutes a type parameter for its
+        // argument.
+        val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList
+        if Interpreter.debugEnabled then
+          Console.err.println(s"[quoteTypeBindings] body2=${body2.show} typeBindings=${typeBindings.map((s, t) => s"$s(${System.identityHashCode(s)})->${t.show}")} fullEnvKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
+        val body3 =
+          if typeBindings.isEmpty then body2
+          else new TreeTypeMap(typeMap = _.subst(typeBindings.map(_._1), typeBindings.map(_._2))).transform(body2)
+        if Interpreter.debugEnabled then
+          Console.err.println(s"[quoteBody3] body2.show=${body2.show} body3.show=${body3.show} body3.tpe=${body3.tpe.show}")
+        new ExprImpl(Inlined(EmptyTree, Nil, body3.changeNonLocalOwners(ctx.owner)).withSpan(body3.span), SpliceScope.getCurrent)
 
       // Interpret level -1 `Type.of[T]`
       case Apply(TypeApply(fn, quoted :: Nil), _) if fn.symbol == defn.QuotedTypeModule_of =>
-        new TypeImpl(QuoteUtils.changeOwnerOfTree(quoted, ctx.owner), SpliceScope.getCurrent)
+        new TypeImpl(quoted.changeNonLocalOwners(ctx.owner), SpliceScope.getCurrent)
 
       case _ =>
+        if Interpreter.debugEnabled && tree.isInstanceOf[tpd.Apply] && tree.show.length < 60 then
+          Console.err.println(s"[spliceFallback] treeClass=${tree.getClass.getSimpleName} show=${tree.show}")
         super.interpretTree(tree)
     }
+
+    /** Replaces every `Splice(expr)` found anywhere within `tree` with the
+     *  tree of the `Expr` it evaluates to -- `expr` is typically a
+     *  `Quotes ?=> Expr[X]` closure (one fresh `QuotesImpl` per splice, same
+     *  shape the compiler generates for a splice nested inside a locally
+     *  quoted class/method body), but a splice needing no fresh `Quotes` at
+     *  all interprets directly to an `ExprImpl` too. Recurses into the
+     *  result in case it contains further nested splices.
+     */
+    private def resolveNestedSplices(tree: Tree)(implicit env: Env): Tree =
+      val resolver = new tpd.TreeMap {
+        override def transform(t: Tree)(using Context): Tree = t match
+          case Splice(expr) =>
+            // `expr` is typically a single `Quotes ?=> Expr[X]` closure, but
+            // a splice built from further-nested splices/quotes (e.g. a
+            // curried callback: `Quotes ?=> Expr[A] => Quotes ?=> Expr[B]`,
+            // itself invoked with a real value argument by the *rest* of the
+            // interpreted tree before this Splice node is even reached) can
+            // still bottom out several context-function layers deep -- keep
+            // feeding a fresh `QuotesImpl` while the result is still an
+            // unapplied function, rather than assuming exactly one layer.
+            @annotation.tailrec
+            def resolve(v: Object, fuel: Int): ExprImpl = v match
+              case e: ExprImpl => e
+              case f: (AnyRef => Object) @unchecked if fuel > 0 => resolve(f(QuotesImpl()), fuel - 1)
+              case other =>
+                if Interpreter.debugEnabled then
+                  Console.err.println(s"[resolveNestedSplices] FAILED expr.show=${expr.show} t.show=${t.show} envKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
+                throw new StopInterpretation(
+                  em"Unexpected result interpreting a nested splice: ${other.toString}", t.srcPos)
+            if Interpreter.debugEnabled then
+              Console.err.println(s"[resolveNestedSplices] expr.show=${expr.show} envKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
+            val exprImpl = resolve(interpretTree(expr), 8)
+            transform(exprImpl.tree)
+          case _ => super.transform(t)
+      }
+      resolver.transform(tree)
   }
 }
