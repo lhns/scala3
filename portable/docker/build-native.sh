@@ -23,7 +23,7 @@ else OUT_H="$OUT"; HERE_H="$HERE"; fi
 docker build -q -t dotc-native-build "$HERE_H"
 tar -C "$ROOT" --exclude=target --exclude=.bsp -cf "$OUT/src.tar" compiler/src tasty/src interfaces/src portable
 # CRLF checkouts (Windows) would break the shell scripts
-UNPACK='mkdir -p /work/repo && tar -C /work/repo -xf /out/src.tar && find /work/repo/portable -name "*.sh" -exec sed -i "s/\x0d$//" {} + && exec bash /work/repo/portable/docker/inner.sh'
+UNPACK='mkdir -p /work/repo && rm -rf /work/repo/portable/test && tar -C /work/repo -xf /out/src.tar && find /work/repo/portable -name "*.sh" -exec sed -i "s/\x0d$//" {} + && exec bash /work/repo/portable/docker/inner.sh'
 docker run --rm -i -v "$OUT_H:/out" -v dotc-native-cache:/cache -v dotc-native-work:/work \
   -e MODE="$MODE" -e GC="${GC:-immix}" -e SMOKE="${SMOKE:-1}" \
   dotc-native-build bash -c "$UNPACK"

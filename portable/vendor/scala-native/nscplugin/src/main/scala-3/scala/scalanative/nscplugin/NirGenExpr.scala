@@ -2004,11 +2004,14 @@ trait NirGenExpr(using Context) {
           val approxBuilderSize = concatArguments.view.map {
             case Literal(Constant(s: String))       => s.length
             case Literal(c: Constant) if c.isAnyVal =>
-              c.value match {
-                case d: Double => javaStringLength(d.toString, 1.0 / d < 0 || d < 0, BigDecimal(new java.math.BigDecimal(d)), _.toDouble == d)
-                case f: Float  => javaStringLength(f.toString, 1.0 / f < 0 || f < 0, BigDecimal(new java.math.BigDecimal(f.toDouble)), _.toFloat == f)
-                case v         => String.valueOf(v).length
-              }
+              // by tag, not by the boxed value's class: on Scala.js an Int is also a Double
+              if (c.tag == DoubleTag) {
+                val d = c.doubleValue
+                javaStringLength(d.toString, 1.0 / d < 0 || d < 0, BigDecimal(new java.math.BigDecimal(d)), _.toDouble == d)
+              } else if (c.tag == FloatTag) {
+                val f = c.floatValue
+                javaStringLength(f.toString, 1.0 / f < 0 || f < 0, BigDecimal(new java.math.BigDecimal(f.toDouble)), _.toFloat == f)
+              } else String.valueOf(c.value).length
             case _ => 0
           }.sum
 

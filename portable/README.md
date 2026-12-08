@@ -18,7 +18,7 @@ The sub-build (`build.sbt`) is independent of the repo's own build. Layout:
 | `javalib-node/` | the JDK classes Scala.js lacks (`java.io.File`, `java.nio.file.*`, zip reading...) over Node's `fs`; see its README |
 | `vendor/` | Scala.js IR and Scala Native `nir`/`nscplugin`/`util` sources |
 | `docker/` | Linux container: Native build, Node smoke, stress, benchmark |
-| `test/` | `smoke.sh`, fixtures, golden hashes |
+| `test/` | `smoke.sh`, `win-chain.sh`, fixtures, golden hashes |
 | `docs/js-link-inventory.md` | historical, see its header |
 
 ## Build and run
@@ -105,26 +105,37 @@ Native targets and compares every output file (`.sjsir`, `.nir`, `.tasty`) with 
 | `macro` | `Macro_1` then `Use_2`: inline + quoted macros interpreted against stdlib code, `-Yretain-trees` in both steps |
 | `neg` | must fail with exit code 1 and the published compiler's diagnostics |
 | `scalino`, `scalino-same-run` | scalino's interpreter fixtures (separate compilation; macros used in their own run) |
-| `pos` | 46 single-file `tests/pos` sources, compiled one by one for the Scala.js target |
+| `pos` | 52 single-file `tests/pos` sources, compiled one by one for the Scala.js target |
 
 The published compiler is the reference (its outputs are cached in `target/ref-*`; delete them to regenerate). Source
 URIs in `.sjsir` are mapped to a fixed one (`-scalajs-mapSourceURI`), so outputs do not depend on where the tests run;
 the diagnostics of `neg` are compared as text, hence the UTF-8 flags (the reference JVM runs with them too).
 A fixture directory can hold a `flags` file (extra dotc flags) and an `xfail` file (a message the compile must fail
-with: a known gap, such as `scalino-same-run/interpreter-regressions`, which needs javalib's TASTy for `StringJoiner`). Where its output
-differs from ours for reasons unrelated to the host, the reference is a **golden** hash list in `test/golden`
-written by the JVM build of this compiler (`GOLDEN=write`), so that the Node and Native builds are still
-checked against the JVM build. The reasons, so far:
+with: a known gap, such as `scalino-same-run/interpreter-regressions`, which needs javalib's TASTy for `StringJoiner`).
 
-- **Member order from name-hash sets.** `SimpleName.hashCode` is its position in the name table, so the order in
-  which dotc iterates a set of names (the static forwarders of an object or package object with two or more methods
-  are emitted that way) depends on which names were interned before. That is a function of the compiler's own
-  startup, so ours differs from the published compiler's, but equals itself on every host. The fixtures `basic`,
-  `semantics` avoid objects with several methods; the `.sjsir` of a class where it matters differs in method order only.
-- **Positions of macro-expanded trees.** The published compiler leaves the unpickled quote trees without spans, so
-  the Scala.js backend gives them an enclosing node's position (sometimes a meaningless one); the interpreter builds
-  the trees itself, and (after the fix in `Splicer.scala`, see below) gives all nodes without a position of the call site's
-  source the call's span. Only line/column in the `.sjsir` differ.
+**Golden hashes.** Where the published compiler's output differs from ours, the reference is a hash list in
+`test/golden/<target>/<unit>.md5`, written by the JVM build of this compiler (`GOLDEN=write`, with `DOTC` = the JVM
+build), so that the Node and Native builds are still checked against the JVM build. Used for the `macro` and
+`scalino*` units:
+
+- **Positions of macro-expanded trees** (`.sjsir`). The published compiler leaves the unpickled quote trees without
+  spans, so the Scala.js backend gives them an enclosing node's position; the interpreter builds the trees itself and
+  `Splicer.scala` gives nodes without a position of the call site's source the call's span. Only line/column differ.
+- **Member order** in units whose macro object or top-level `$package` has several methods (`.sjsir` of
+  `scalino/i7715`, `quote-type-structural`, ...; `.nir` of `i4515`, `i4515b`, `i7715`, ... on Native): the IR dump shows
+  the same members in another order (checked for the `.sjsir` ones, assumed for the `.nir` ones). Such a unit can also
+  differ between runs of the same build (see below), so the golden check on them is not fully reliable.
+- **Same-run macros** (a macro used in the run that defines it): the published compiler cannot compile them.
+- `scalino/i8746` is left out: its macro prints `Expr#toString`, which contains an identity hash.
+
+**`pos` is a filtered sample.** 91 `tests/pos` files without special flags were tried; 39 whose `.sjsir` differs
+from the published compiler's were dropped, and the 52 that match remain. In the dropped ones the members of a class
+come out in a different order (static forwarders, given instances: `Lst`, `One`, `Two`, `TC$`...), while the IR
+contents are the same. The cause is not established: the order follows the name table (a name's hash is its position
+in it), which depends on what was interned earlier, and the JVM builds pickle on a second thread. The same file gave
+different `.sjsir` between runs of the JVM build under CPU load (`scalino-same-run/macros-in-same-project1` `Test.sjsir`: 2 distinct hashes in 8 runs; `pos-derive-eq` once; not reproduced in isolation), so a
+unit that passes may still be order-sensitive.
+
 
 ## Known limits
 
