@@ -54,12 +54,24 @@ get org/scala-native "nscplugin_$S" $SN > "$JARS/nscplugin.cp"
   get org/scala-lang scala-library $S  # the platform libs ship no .tasty; typing needs the stdlib's
 } > "$JARS/js-user.cp"
 
+# java.base.jar: the same bytes on every host. It is built from the pinned Temurin JDK's jmods/java.base.jmod
+# (not from the local JDK: a Windows and a Linux JDK differ in OS-specific classes, and dotc's member order
+# depends on the names it interns while scanning java.lang), by test/MakeJavaBase.java (sorted, stored, fixed times).
+JDK_TGZ=OpenJDK21U-jdk_x64_linux_hotspot_21.0.5_11.tar.gz
+JDK_URL="https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.5%2B11/$JDK_TGZ"
+JDK_SHA256=3c654d98404c073b8a7e66bffb27f4ae3e7ede47d13284c132d40a83144bfd8c
+JAVA_BASE_SHA256=32a89216b161a647b9e817d49d474d11e82df3269e4eb9bb140af8f93bd2e7e0
 if [[ ! -s "$JARS/java.base.jar" ]]; then
-  jh="${JAVA_BASE_HOME:-${JAVA_HOME:-}}"
-  if [[ -z "$jh" ]]; then jh="$(java -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.home = //p')"; fi
-  tmp="$JARS/jrt-extract"; rm -rf "$tmp"
-  "$jh/bin/jimage" extract --include "regex:/java\.base/.*" --dir="$tmp" "$jh/lib/modules"
-  (cd "$tmp/java.base" && "$jh/bin/jar" cf "$JARS/java.base.jar.tmp" .) && mv "$JARS/java.base.jar.tmp" "$JARS/java.base.jar"
-  rm -rf "$tmp"
+  if [[ ! -s "$JARS/java.base.jmod" ]]; then
+    echo "fetch $JDK_TGZ" >&2
+    curl -fsSL --retry 3 -o "$JARS/$JDK_TGZ.tmp" "$JDK_URL"
+    echo "$JDK_SHA256  $JARS/$JDK_TGZ.tmp" | sha256sum -c - >&2
+    tmp="$JARS/jdk-extract"; rm -rf "$tmp"; mkdir -p "$tmp"
+    tar -xzf "$JARS/$JDK_TGZ.tmp" -C "$tmp" --wildcards '*/jmods/java.base.jmod'
+    mv "$tmp"/*/jmods/java.base.jmod "$JARS/java.base.jmod"
+    rm -rf "$tmp" "$JARS/$JDK_TGZ.tmp"
+  fi
+  java "$HERE/MakeJavaBase.java" "$JARS/java.base.jmod" "$JARS/java.base.jar.tmp" && mv "$JARS/java.base.jar.tmp" "$JARS/java.base.jar"
 fi
+echo "$JAVA_BASE_SHA256  $JARS/java.base.jar" | sha256sum -c - >&2 || { echo "java.base.jar is not the pinned one" >&2; exit 1; }
 echo "jars ready in $JARS" >&2
