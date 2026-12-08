@@ -170,7 +170,7 @@ where applicable, against the goldens, with the canonical `java.base.jar`:
 | Node (Windows) | all pass | 47 min |
 | Native (Linux, Docker) | all pass | 0.5 min (smoke only) |
 | Node (Linux, Docker) | all pass | 105 min |
-| JVM (Linux, Docker) | see `target/docker-out/chain-jvm.log` (`docker/jvm-smoke.sh`) | |
+| JVM (Linux, Docker) | all pass (`docker/jvm-smoke.sh`) | 93 min |
 
 Determinism: every unit is compiled 3 times (`basic`, `semantics`, `pos` goldens are written from two compiles) and `load` compiles
 4 times concurrently on every host; all outputs are identical. `docker/stress.sh 100` (the `macro` fixture, two steps, 100 times with the Native
