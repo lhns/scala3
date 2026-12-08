@@ -1,0 +1,8 @@
+08f8d4c683930296413510bc87a4ef9f  ./s1/BCodeIdiomatic.sjsir
+5feaaf73c278fe90680d26ada1f70e34  ./s1/BCodeIdiomatic.tasty
+77543fe51c875f9cbafb9cab72f74383  ./s1/BCodeSkelBuilder.sjsir
+df8494009b683295a42f4c83fd55a24d  ./s1/BCodeSkelBuilder.tasty
+cc01c469b61606a97101c69f7649cfa3  ./s1/BTypesFromSymbols.sjsir
+42a7c4fe676dadca158e869c6054065b  ./s1/BTypesFromSymbols.tasty
+6f1e700fcd8792e5a3686691d55c7463  ./s1/BackendInterface.sjsir
+c2e9cbae784108b5356ac90b4d550fb3  ./s1/BackendInterface.tasty

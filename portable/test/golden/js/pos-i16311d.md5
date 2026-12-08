@@ -1,0 +1,7 @@
+2a473057b59edaa0afc48bbf2ab7e9d0  ./s1/C$FromInput.sjsir
+fdca648abf5dd44813940f0d9bd6e2b3  ./s1/C$InputType.sjsir
+1cab9e0aa021479e79e1b2709e4d7007  ./s1/C$OptionInputType.sjsir
+7cf73ffeef6b14b4e7e7312300748568  ./s1/C$Tagged.sjsir
+9a3d08e361ea5389395033c9f9b38c51  ./s1/C$WithoutInputTypeTags.sjsir
+022460d88e521fe5f8f2053fcd040759  ./s1/C.sjsir
+18aa2b8616dfc65d715a072f2d9975a8  ./s1/C.tasty

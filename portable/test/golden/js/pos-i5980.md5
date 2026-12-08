@@ -1,0 +1,16 @@
+78a23bec5b7a079d97849f7b31b32087  ./s1/A.sjsir
+6a0344d1365060597de5d69e2b34dec1  ./s1/A.tasty
+f2406dbdeccb612df0f4c73f11504531  ./s1/B.sjsir
+3b3ef26b555c7e50d8e15703f7d6fcfc  ./s1/B.tasty
+92461ed8e9931fbdc769815c01c3c475  ./s1/Contravariant$G.sjsir
+813ae13ec0d3a7ec2768ffe6823fd291  ./s1/Contravariant.sjsir
+30bc4c29884b3da6186621434d3a079a  ./s1/Contravariant.tasty
+69c5d8d160bd99d0e024a1afcd36c4ed  ./s1/Covariant$G.sjsir
+5340f186dc57d4e9f5e73fa2d3666986  ./s1/Covariant.sjsir
+ce3c6144d1328bb678031f3233b646b8  ./s1/Covariant.tasty
+eee1ace98f286361b1b27153352dbad3  ./s1/LiskovViolation$$anon$1.sjsir
+5f6a2c993572014a07fecad9d0ca71b5  ./s1/LiskovViolation$A.sjsir
+5dd41b1781e05af92b01694a1bc498a4  ./s1/LiskovViolation$B.sjsir
+aecccb43a63dd3d118e03b78815efe7b  ./s1/LiskovViolation$C.sjsir
+54e15e9df2aa8c73892b08e530e8cca6  ./s1/LiskovViolation.sjsir
+e22a2bb075f5e83b600758feb27ba150  ./s1/LiskovViolation.tasty
