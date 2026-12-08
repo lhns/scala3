@@ -44,8 +44,14 @@ object Pickler {
   /** If set, perform jump target compacting, position and comment pickling,
    *  as well as final assembly in parallel with downstream phases; force
    *  only in backend.
+   *
+   *  Off in this fork: the parallel part interns names (source paths, string attributes) on
+   *  the executor thread while the main thread interns its own, and a simple name's hash is its
+   *  offset in the name table, so the order of members taken from name sets (e.g. static
+   *  forwarders) would depend on thread timing. Pickling inline gives every host, including
+   *  Scala.js which has no threads, the same interning order and thus the same output.
    */
-  inline val ParallelPickling = true
+  inline val ParallelPickling = false
 
   /**A holder for synchronization points and reports when writing TASTy asynchronously.
    * The callbacks should only be called once.
