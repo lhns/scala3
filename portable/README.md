@@ -151,3 +151,16 @@ unit that passes may still be order-sensitive.
 - The MiniPhase override table (`target/generated/MiniPhaseOverrides.scala`) is generated from the JVM classes and
   reused by JS and Native: after adding or changing a MiniPhase delete it (or run `sbt genMiniPhaseOverrides`) and build again.
 - `-Yexplicit-nulls`/`-language:unsafeNulls` flags for compiling the compiler itself are in `build.sbt`.
+
+## Test status (last full run)
+
+| Host | basic, semantics, macro, neg, scalino (js + native targets) | `pos` (52) |
+| --- | --- | --- |
+| JVM (Windows) | all pass except `scalino-same-run/macros-in-same-project1` (flaky, see above) | 52 |
+| Node (Windows) | same | 52 |
+| Native (Linux, Docker) | all native-target cases pass; js target: 3 `scalino` units and `macros-in-same-project1` differ from the JVM goldens in member order | 48 (4 differ from published) |
+| Node (Linux, Docker) | same as Native | 48 |
+
+`docker/stress.sh 100` (the `macro` fixture, two steps, 100 times with the Native binary): 100 identical outputs, 0 hangs,
+0 crashes (median 5.3 s per step). The goldens were written on Windows; on Linux the member order of order-sensitive
+units differs (name-table contents depend on the host), so those units are not host-independent checks.
