@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Smoke test for a portable dotc build. It compiles the fixtures in test/fixtures for the Scala.js
 # (-scalajs) and Scala Native (-Xplugin-require:scalanative) targets, and checks that the output
-# (.sjsir / .nir / .tasty) is byte-identical to what the published scala3-compiler 3.10.0 produces
-# (with its nscplugin 0.5.13 for Native). Cases (one directory each under test/fixtures):
+# (.sjsir / .nir / .tasty) is byte-identical to the golden hashes (the JVM build's output; for most units equal to what
+# the published scala3-compiler 3.10.0 + nscplugin 0.5.13 produces). Cases (one directory each under test/fixtures):
 #   basic      two source files; also checked for determinism (3 runs, same hashes)
 #   semantics  Double/Float/Long/String constants, constant folding, Unicode (where Scala.js's runtime
 #              differs from the JVM's); also checked for determinism
@@ -16,10 +16,12 @@
 #              examples/interpreter-regressions): the published compiler cannot compile these, so the
 #              reference is the golden hashes (below)
 #   pos        every file in fixtures/pos (a sample of tests/pos), compiled one by one; js target only
-# The reference is the published compiler, except for units that have a file test/golden/<target>/<unit>.md5:
-# there the output must match those hashes, which were produced by the JVM build of this compiler because the
-# published compiler's output differs for reasons unrelated to the host (see portable/README.md, "Tests").
-# GOLDEN=write (with DOTC = the JVM build) regenerates the golden files.
+#   load       basic, semantics, macro and three pos files, each compiled 4 times at the same time (PAR_N): the
+#              outputs must equal the reference and each other
+# The reference of every unit but `neg` is its golden file test/golden/<target>/<unit>.md5 (output hashes of the JVM build
+# of this compiler, same on every host: see portable/README.md, "Tests"); `neg` is compared with the published compiler's
+# diagnostics. GOLDEN=write (with DOTC = the JVM build) regenerates the goldens and test/golden/published-match.txt, which
+# says per unit whether the golden equals the published compiler's output (run on the machine that writes it).
 # Usage:
 #   DOTC="java -cp <portable classpath> dotty.tools.dotc.Main" portable/test/smoke.sh
 #   DOTC="node portable/compiler/js/launcher/dotc.js"          portable/test/smoke.sh   # JS build
@@ -27,11 +29,9 @@
 # DOTC is split on whitespace (no spaces inside paths); the dotc flags are appended to it.
 # Optional env:
 #   TARGETS="js native"                 subset of targets to check (default both)
-#   CASES="basic semantics macro neg scalino scalino-same-run pos"  subset of cases (default all; pos only runs for js)
+#   CASES="basic semantics macro neg scalino scalino-same-run pos load"  subset of cases (default all; pos only runs for js)
 #   REF_JAVA="java -Dfile.encoding=UTF-8 ..."  JVM running the published reference compiler (UTF-8 so that diagnostics
 #                                       quoting non-ASCII source compare equal; give a JVM DOTC the same -D flags)
-#   JAVA_BASE_HOME=...                  JDK whose java.base becomes -javabootclasspath (default JAVA_HOME / PATH java);
-#                                       pin it (e.g. to JDK 21) for outputs independent of the JDK that ran the build
 # Downloads (once) published jars to portable/target/jars (see fetch-jars.sh) and caches the reference
 # outputs in portable/target/ref-<fixtures hash>/; delete that dir to regenerate. Works in Git Bash
 # on Windows and on Linux. Exit status is non-zero if any check fails.
@@ -43,7 +43,7 @@ JARS="$PORTABLE/target/jars"
 : "${DOTC:?set DOTC to the dotc launcher command}"
 REF_JAVA="${REF_JAVA:-java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8}"
 TARGETS="${TARGETS:-js native}"
-CASES="${CASES:-basic semantics macro neg scalino scalino-same-run pos}"
+CASES="${CASES:-basic semantics macro neg scalino scalino-same-run pos load}"
 
 "$HERE/fetch-jars.sh" || exit 2
 
@@ -130,21 +130,32 @@ check_unit() {
   if [[ ${GOLDEN:-} == write ]]; then
     [[ $kind == neg ]] && { report ok "$t/$u" "negative case: no golden"; return; }
     build_case "$DOTC" "$t" ours "$dir" "$WORK/$t/$u-g" $one || { report fail "$t/$u" "compile failed"; return; }
+    # a reference must be reproducible: compile again and compare
+    build_case "$DOTC" "$t" ours "$dir" "$WORK/$t/$u-g2" $one || { report fail "$t/$u" "compile failed"; return; }
+    hashes "$WORK/$t/$u-g" | diff -q - <(hashes "$WORK/$t/$u-g2") >/dev/null || { report fail "$t/$u" "two compiles differ: no reference written"; return; }
     mkdir -p "$GOLD/$t"
-    if [[ $kind == golden ]]; then hashes "$WORK/$t/$u-g" > "$gold"; report ok "$t/$u" "golden written"; return; fi
-    if ! published_ref "$t" "$u" "$dir" "$want" "$one"; then report fail "$t/$u" "reference compile failed"; return; fi
-    if hashes "$WORK/$t/$u-g" | diff -q - <(hashes "$ref") >/dev/null; then rm -f "$gold"; report ok "$t/$u" "matches the published compiler, no golden"
-    else hashes "$WORK/$t/$u-g" > "$gold"; report ok "$t/$u" "differs from the published compiler: golden written"; fi
+    hashes "$WORK/$t/$u-g" > "$gold"
+    if [[ $kind == golden ]]; then echo "$t/$u not-compilable-by-published" >> "$WORK/published-match"; report ok "$t/$u" "golden written"; return; fi
+    if ! published_ref "$t" "$u" "$dir" "$want" "$one"; then echo "$t/$u published-compile-failed" >> "$WORK/published-match"; report ok "$t/$u" "golden written; the published compiler fails on it"; return; fi
+    if diff -q "$gold" <(hashes "$ref") >/dev/null; then echo "$t/$u matches-published" >> "$WORK/published-match"; report ok "$t/$u" "golden written (equal to the published compiler's output on this host)"
+    else echo "$t/$u differs-from-published" >> "$WORK/published-match"; report ok "$t/$u" "golden written (differs from the published compiler's output)"; fi
     return
   fi
-  if [[ $kind == golden || -f "$gold" ]]; then
+  if [[ $kind != neg ]]; then
     sed -E 's/^([0-9a-f]+) [ *]/\1  /' "$gold" > "$exp" 2>/dev/null || { report fail "$t/$u" "no golden file $gold (run with GOLDEN=write on the JVM build)"; return; }
     why="the JVM build's golden hashes"
   else
     published_ref "$t" "$u" "$dir" "$want" "$one" || { report fail "$t/$u" "reference compile exited $rc (wanted $want), see $ref/s*.log"; return; }
   fi
-  for i in $(seq 1 $((det ? 3 : 1))); do
-    build_case "$DOTC" "$t" ours "$dir" "$WORK/$t/$u$i" $one; rc=$?
+  local runs=$((det ? ${PAR:-3} : 1)) pids=() rcs=()
+  if [[ -n "${PAR:-}" ]]; then # PAR compiles of the unit at the same time (load); otherwise one after the other
+    for i in $(seq 1 $runs); do build_case "$DOTC" "$t" ours "$dir" "$WORK/$t/$u$i" $one & pids[$i]=$!; done
+    for i in $(seq 1 $runs); do wait "${pids[$i]}"; rcs[$i]=$?; done
+  else
+    for i in $(seq 1 $runs); do build_case "$DOTC" "$t" ours "$dir" "$WORK/$t/$u$i" $one; rcs[$i]=$?; done
+  fi
+  for i in $(seq 1 $runs); do
+    rc=${rcs[$i]}
     if [[ $rc -ne $want ]]; then
       report fail "$t/$u" "compile #$i exited $rc (wanted $want):"; cat "$WORK/$t/$u$i"/s*.log | head -30; return
     fi
@@ -175,11 +186,12 @@ check_unit() {
     done
   fi
   if [[ $det == 1 ]]; then
-    if hashes "$WORK/$t/${u}1" | diff -q - <(hashes "$WORK/$t/${u}2") >/dev/null &&
-       hashes "$WORK/$t/${u}1" | diff -q - <(hashes "$WORK/$t/${u}3") >/dev/null; then
-      report ok "$t/$u" "deterministic over 3 runs"
+    local same=1
+    for i in $(seq 2 $runs); do hashes "$WORK/$t/${u}1" | diff -q - <(hashes "$WORK/$t/$u$i") >/dev/null || same=0; done
+    if [[ $same == 1 ]]; then
+      report ok "$t/$u" "deterministic over $runs runs${PAR:+ (at the same time)}"
     else
-      report fail "$t/$u" "not deterministic"
+      report fail "$t/$u" "not deterministic over $runs runs${PAR:+ (at the same time)}"
     fi
   fi
 }
@@ -210,6 +222,14 @@ for t in $TARGETS; do
         before=$npass; total=0
         for f in $(each_dir scalino-same-run); do total=$((total+1)); QUIET=1 check_unit "$t" "scalino-same-run-$f" golden 0 "$FIX/scalino-same-run/$f"; done
         echo "[$t/scalino-same-run] $((npass-before)) of $total fixtures pass" ;;
+      load) [[ ${GOLDEN:-} == write ]] && continue
+        # a few units compiled PAR_N (default 4) times at the same time: the outputs must not depend on timing
+        for f in basic semantics macro pos-i7056 pos-i1444 pos-t3880; do
+          case $f in
+            pos-*) PAR=${PAR_N:-4} check_unit "$t" "$f" plain 1 "$FIX/pos" "${f#pos-}.scala" ;;
+            *) PAR=${PAR_N:-4} check_unit "$t" "$f" plain 1 "$FIX/$f" ;;
+          esac
+        done ;;
       pos)
         [[ $t == js ]] || continue
         before=$npass; total=0
@@ -220,4 +240,5 @@ for t in $TARGETS; do
     esac
   done
 done
+if [[ ${GOLDEN:-} == write && -f "$WORK/published-match" ]]; then sort "$WORK/published-match" > "$GOLD/published-match.txt"; fi
 exit $fail

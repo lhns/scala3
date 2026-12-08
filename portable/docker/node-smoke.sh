@@ -18,7 +18,7 @@ if command -v cygpath >/dev/null 2>&1; then OUT_H="$(cygpath -m "$OUT")"; HERE_H
 docker build -q -t dotc-native-build "$HERE_H" >/dev/null
 tar -C "$ROOT" --exclude=target -cf "$OUT/node-src.tar" portable/test portable/compiler/js/launcher
 tar -C "$ROOT" -rf "$OUT/node-src.tar" "$MAIN"
-docker run --rm -i -v "$OUT_H:/out" -v dotc-native-cache:/cache -v dotc-native-work:/work -e TARGETS="${TARGETS:-js native}" -e CASES="${CASES:-basic semantics macro neg scalino scalino-same-run pos}" \
+docker run --rm -i -v "$OUT_H:/out" -v dotc-native-cache:/cache -v dotc-native-work:/work -e TARGETS="${TARGETS:-js native}" -e CASES="${CASES:-basic semantics macro neg scalino scalino-same-run pos load}" \
   dotc-native-build bash -s <<'INNER'
 set -uo pipefail
 mkdir -p /work/repo && rm -rf /work/repo/portable/test && tar -C /work/repo -xf /out/node-src.tar
