@@ -37,6 +37,8 @@ val compilerProperties = Seq(
   "copyright.string" -> "Copyright 2002-2026, LAMP/EPFL"
 )
 
+val SourceDeps = config("sourcedeps").hide
+
 val genMiniPhaseOverrides = taskKey[File]("Generate the MiniPhase override table from compilerJVM's classes")
 
 lazy val tools = project.in(file("tools"))
@@ -62,7 +64,6 @@ lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       repoRoot / "compiler/src",
       repoRoot / "tasty/src",
       repoRoot / "interfaces/src",
-      vendorDir / "vendor/scalajs-ir",
       vendorDir / "vendor/scala-native/nscplugin/src/main/scala-3",
       // the CompilerCompat dir covering SCALA_VERSION (gen-file-list.sh picks it by version range)
       vendorDir / "vendor/scala-native/nscplugin/src/main/scala-between_3.10.0_3.10.0",
@@ -71,6 +72,26 @@ lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     ),
     Compile / unmanagedSources / includeFilter := "*.scala",
     Compile / unmanagedSources := (Compile / unmanagedSources).value.filter(keepSource),
+    // The Scala.js IR, which backend/sjs emits against as dotty.tools.sjs.ir: unpacked from the published
+    // sources and renamed, as project/Build.scala does; SHA1.scala is replaced (see vendor/README.md).
+    ivyConfigurations += SourceDeps,
+    libraryDependencies +=
+      ("org.scala-js" % "scalajs-ir_2.13" % scalaJSVersion % SourceDeps).classifier("sources").intransitive(),
+    Compile / sourceGenerators += Def.task {
+      val jar = update.value
+        .select(configurationFilter(SourceDeps.name), moduleFilter(), artifactFilter(classifier = "sources"))
+        .headOption.getOrElse(sys.error("could not fetch the scalajs-ir sources"))
+      val out = (Compile / sourceManaged).value / "scalajs-ir-src"
+      IO.delete(out)
+      val files = IO.unzip(jar, out, "*.scala").toSeq.sortBy(_.getPath)
+      files.foreach { f =>
+        val text =
+          if (f.getName == "SHA1.scala") IO.read(vendorDir / "vendor/scalajs-ir/SHA1.scala")
+          else IO.read(f).replace("org.scalajs.ir", "dotty.tools.sjs.ir")
+        IO.write(f, text)
+      }
+      files
+    }.taskValue,
     // dotc reads its version from a `compiler.properties` classpath resource, which Scala.js lacks and
     // Scala Native would need --embed-resources for. Instead, generate dotty.tools.dotc.config.Properties
     // from the repo's own source with the resource lookup replaced by these constants.
