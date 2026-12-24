@@ -1,0 +1,24 @@
+portable: a context without run-time plugin loading (upstream's ContextBase links the reflective loader, which only the JVM has).
+
+diff --git a/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/ScalaNativePlugin.scala b/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/ScalaNativePlugin.scala
+index e8f50cc4fd..5a9cd41a14 100644
+--- a/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/ScalaNativePlugin.scala
++++ b/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/ScalaNativePlugin.scala
+@@ -3,7 +3,7 @@ package scala.scalanative.nscplugin
+ import java.net.{URI, URISyntaxException}
+ import java.nio.file.Paths
+ 
+-import dotty.tools.dotc.core.Contexts.{Context, ContextBase}
++import dotty.tools.dotc.core.Contexts.Context
+ import dotty.tools.dotc.plugins._
+ import dotty.tools.dotc.report
+ import scala.annotation.nowarn
+@@ -48,7 +48,7 @@ class ScalaNativePlugin extends StandardPlugin:
+               .filter(_.isAbsolute())).distinct.sortBy(-_.getNameCount())
+           )
+         case (config, s"mapSourceURI:${mapping}") =>
+-          given Context = ContextBase().initialCtx
++          given Context = dotty.tools.portable.PortableContextBase().initialCtx
+           report.warning("'mapSourceURI' is deprecated, it's ignored.")
+           config
+         case (config, _) => config
