@@ -430,14 +430,29 @@ class Namer { typer: Typer =>
     */
   def invalidateCompanions(pkg: Symbol, xstats: List[untpd.Tree])(using Context): Unit = {
     val definedNames = xstats collect { case stat: NameTree => stat.name }
-    def invalidate(name: TypeName) =
+    def invalidate(className: TypeName) = {
+      val name = className.moduleClassName
       if (!(definedNames contains name)) {
         val member = pkg.info.decl(name).asSymDenotation
-        if (member.isClass && !(member.is(Package))) member.markAbsent()
+        if (member.isClass && !(member.is(Package))) {
+          // A `-sourcepath` file compiled late had its classes entered with a placeholder companion
+          // (`SymbolLoaders.enterToplevelsFromSource`), which may be what is being completed now
+          // (`C()` on a class without a companion). `addAbsentCompanions` skips files outside
+          // `ctx.run.files`, so marking it absent would fail with "Expected a term, but found a
+          // type". Turn it into the constructor proxy instead, as `SymbolLoader.complete` does
+          // (clearing `Touched`, so the proxy's completer sees no cycle).
+          val cls = pkg.info.decl(className).symbol
+          if (lateCompile && !member.isCompleted && needsConstructorProxies(cls)) {
+            makeConstructorCompanion(member.sourceModule.asTerm, cls.asClass)
+            member.resetFlag(Touched)
+          }
+          else member.markAbsent()
+        }
       }
+    }
     xstats foreach {
       case stat: TypeDef if stat.isClassDef =>
-        invalidate(stat.name.moduleClassName)
+        invalidate(stat.name.asTypeName)
       case _ =>
     }
   }
