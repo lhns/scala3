@@ -55,23 +55,12 @@ class CachingDriver private (
       case _ => false
 
   override def run(uri: URI, source: SourceFile): List[Diagnostic] =
-    if !alreadyCompiled(uri, source.content()) then previousDiags = super.run(uri, source)
+    if !alreadyCompiled(uri, source.content) then previousDiags = super.run(uri, source)
     lastCompiledURI = uri
     previousDiags
 
   def freshDriver(): InteractiveDriver =
     new InteractiveDriver(settings, sourcePackage)
-
-  private var myCursorDriver: InteractiveDriver | Null = null
-
-  /** The driver for completions compiled with the `CURSOR` marker (see `CompletionProvider`),
-   *  created once and reused. A fresh driver per such completion reloaded the whole classpath and
-   *  re-typechecked every source-path file the scope touches: seconds per request, and it happens
-   *  for every completion after a keyword (`val`, `if`, `new`, ...) or a non-identifier character,
-   *  not rarely. */
-  def cursorDriver(): InteractiveDriver =
-    if myCursorDriver == null then myCursorDriver = freshDriver()
-    myCursorDriver.nn
 
 end CachingDriver
 

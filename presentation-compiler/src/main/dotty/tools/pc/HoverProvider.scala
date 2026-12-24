@@ -119,13 +119,7 @@ object HoverProvider:
           ju.Optional.empty().nn
     }
 
-    // A definition name reached only through its enclosing template (an enum case moved into an
-    // explicit companion, see `MetalsInteractive.enumCaseAtName`): the template has no type, but
-    // the symbol is known.
-    def resolvedFromTemplate =
-      path.headOption.exists(_.isInstanceOf[Template]) &&
-        MetalsInteractive.enclosingSymbolsWithExpressionType(enclosing, pos, indexedContext).nonEmpty
-    if (tp.isError || tpw == NoType || tpw.isError || path.isEmpty) && !resolvedFromTemplate
+    if tp.isError || tpw == NoType || tpw.isError || path.isEmpty
     then
       val untpdPath = Interactive.resolveTypedOrUntypedPath(enclosing, pos)(using ctx)
       val derivesClauseSymbolOpt = untpdPath match
