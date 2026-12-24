@@ -25,6 +25,8 @@ in_container() {
   export MSYS_NO_PATHCONV=1
   docker build -q -t dotc-native-build "$(host_path "$PORTABLE/docker")" >/dev/null || return
   files="portable/test $(tr -d '\r' < "$PORTABLE/test/pos-sample.txt" | sed 's|^|tests/pos/|')"
+  # fetch-jars.sh reads the versions from these; docker-jvm builds there, so it keeps build-native.sh's
+  [[ $host == docker-jvm ]] || files="$files portable/build.sbt portable/project/plugins.sbt"
   if [[ $host == docker-node ]]; then
     [[ -f "$ROOT/$MAIN" ]] || { echo "$MAIN missing: run sbt compilerJS/fastLinkJS in portable/ first" >&2; return 1; }
     files="$files portable/compiler/js/launcher $MAIN"
