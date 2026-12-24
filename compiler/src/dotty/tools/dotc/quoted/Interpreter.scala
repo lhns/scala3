@@ -94,14 +94,14 @@ import dotty.tools.dotc.core.CyclicReference
  *    but prints `List` instead of the expected fully-applied type-lambda
  *    signature).
  */
-class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.Session = new Interpreter.Session)(using Context):
+class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
 
   /** State of mutable fields (`var`s) of `object`s: a `ModuleValue` carries no
    *  field store of its own (it is rebuilt on every access), so writes such as
    *  `MIO.timeoutDeadlineNanos = Long.MaxValue` are recorded here, keyed by
    *  module class and field name, and later reads consult it first.
    */
-  private val moduleVars: mutable.Map[(Symbol, String), Object] = session.moduleVars
+  private val moduleVars: mutable.Map[(Symbol, String), Object] = mutable.Map.empty
 
   import Interpreter.*
   import tpd.*
@@ -139,7 +139,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
    *  `uri"..."` literal macro (which validates the literal via cats-parse's
    *  real parser-simplification machinery at macro-expansion time).
    */
-  private val staticFieldCache = session.staticFieldCache
+  private val staticFieldCache: mutable.Map[Symbol, Object] = mutable.Map.empty
 
   /** Returns the result of interpreting the code in the tree.
    *  Return Some of the result or None if the result type is not consistent with the expected type.
@@ -172,38 +172,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
       case _ =>
         throw new StopInterpretation(em"Cannot interpret `transform` of macro annotation ${annotTree.show}: no retained body", pos)
 
-  /** `main(args)` of a whole program (`scalino-dotc --interpret`, `ScalinoInterpret`): `mainMethod`
-   *  is an object's `main` or the static one `@main` generates. A program exception escapes as
-   *  itself, or as `InterpretedThrow` when it is an interpreted (user-defined) exception class.
-   */
-  final def runMain(mainMethod: Symbol, args: Array[String]): Unit =
-    given Env = emptyEnv
-    programMode = true
-    InterpretedInstance.render = renderInstance
-    resolveExternalDefTree(mainMethod) match
-      case ddef: DefDef if !ddef.rhs.isEmpty =>
-        val owner = mainMethod.owner
-        val receiver = if owner.is(ModuleClass) then Some(interpretModuleAccess(owner.sourceModule)) else None
-        callUserDefDef(receiver, ddef, List(args), Nil)
-      case _ =>
-        throw new StopInterpretation(em"no retained body for ${mainMethod.showLocated}", pos)
-
-  /** Set by `runMain`/the REPL: a whole program runs, so `programRuntimeCall`'s stand-ins for the
-   *  host runtime apply. */
-  var programMode = false
-
-  /** The interpreted `toString` of `inst` (`InterpretedInstance.render`). */
-  final def renderInstance(inst: InterpretedInstance): String =
-    val m = inst.cls.info.member(nme.toString_).suchThat(s => s.is(Method) && s.info.firstParamTypes.isEmpty).symbol
-    val body =
-      if m.exists && m.owner != defn.AnyClass && m.owner != defn.ObjectClass then resolveExternalDefTree(m)
-      else EmptyTree
-    val throwable = if inst.cls.derivesFrom(defn.ThrowableClass) then throwableCall(inst, "toString", Nil) else None
-    throwable.map(String.valueOf).getOrElse:
-      body match
-        case ddef: DefDef if !ddef.rhs.isEmpty => String.valueOf(callUserDefDef(Some(inst), ddef, Nil)(using emptyEnv))
-        case _ => s"${inst.cls.fullName}@${Integer.toHexString(System.identityHashCode(inst))}"
-
   /** `Throwable`'s methods on an interpreted exception (its message/cause come from the parent
    *  constructor call, see `bindSuperCtorFields`); None when the class overrides the method. */
   private def throwableCall(inst: InterpretedInstance, name: String, args: List[Object]): Option[Object] =
@@ -229,64 +197,22 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         case ("printStackTrace", Nil) => System.err.println(inst.toString); Some(interpretUnit())
         case _ => None
 
-  /** Calls into the parts of the Scala runtime whose bodies need the host (thread-locals, the
-   *  process): `Console`'s streams are its `DynamicVariable`s, read on the host instead; `StdIn`
-   *  reads the host's stdin; `sys.exit` ends the program (`ProgramExit`). Only in `programMode`.
-   */
-  private def programRuntimeCall(fn: Symbol, args: => List[Object]): Option[Object] =
-    if !programMode then None
-    else
-      val owner = fn.owner.fullName.toString.stripSuffix("$")
-      (owner, fn.name.toString) match
-        case ("scala.Console", "out") => Some(Console.out)
-        case ("scala.Console", "err") => Some(Console.err)
-        case ("scala.Console", "in") => Some(Console.in)
-        case ("scala.Console", "flush") => Console.flush(); Some(interpretUnit())
-        case ("scala.io.StdIn", "readLine") if args.isEmpty => Some(scala.io.StdIn.readLine())
-        case ("scala.io.StdIn", "readInt") => Some(Int.box(scala.io.StdIn.readInt()))
-        case ("scala.io.StdIn", "readLong") => Some(Long.box(scala.io.StdIn.readLong()))
-        case ("scala.io.StdIn", "readDouble") => Some(Double.box(scala.io.StdIn.readDouble()))
-        case ("scala.io.StdIn", "readBoolean") => Some(Boolean.box(scala.io.StdIn.readBoolean()))
-        case ("scala.io.StdIn", "readChar") => Some(Char.box(scala.io.StdIn.readChar()))
-        case ("scala.sys.package", "exit") =>
-          throw ProgramExit(args match { case (n: Integer) :: Nil => n.intValue; case _ => 0 })
-        case ("java.lang.System", "exit") =>
-          throw ProgramExit(args match { case (n: Integer) :: Nil => n.intValue; case _ => 0 })
-        case _ => None
-
-  /** Evaluates one top-level statement or expression (the REPL, `ScalinoRepl`): `this` of the
-   *  enclosing wrapper object is bound to its module value.
-   */
-  final def evalStatement(tree: Tree, wrapper: Symbol): Object =
-    programMode = true
-    InterpretedInstance.render = renderInstance
-    tree match
-      // an object's `val`/`var`: initialised now, in statement order, and kept in the session
-      case vdef: ValDef if !vdef.symbol.is(Lazy) => interpretStaticFieldAccess(vdef.symbol)
-      case _: MemberDef | _: Import => interpretUnit()
-      case _ =>
-        val module = interpretModuleAccess(wrapper.sourceModule)(using emptyEnv)
-        interpretTree(tree)(using bindThis(emptyEnv, wrapper, module))
-
   /** Returns the result of interpreting the code in the tree.
    *  Throws a StopInterpretation if the tree could not be interpreted or a runtime exception occurred.
    */
   protected def interpretTree(tree: Tree)(using Env): Object = {
-    if debugEnabled then
+    if debug then
       Console.err.println(s"[interp] ${tree.getClass.getSimpleName}: ${tree.show}")
-    recentTrees(recentIdx & 127) = tree
-    recentIdx += 1
-    steps += 1
-    if steps % 200000L == 0L && outerDiag then
-      Console.err.println(s"[watchdog] t=${System.currentTimeMillis() % 1000000} steps=$steps depth=${defStack.size} frames: ${defStack.take(8).map(_.showLocated).mkString(" <- ")}\n   recent: ${(0 until 12).flatMap(i => Option(recentTrees((recentIdx - 1 - i) & 127))).map(t => t.getClass.getSimpleName + ":" + t.show.take(70).replace("\n", " ")).mkString(" | ")}")
+      recentTrees(recentIdx & 127) = tree
+      recentIdx += 1
     interpretTree0(tree)
   }
 
-  /** Ring buffer of the last interpreted trees (diagnostics for stack overflows). */
+  /** `-Ymacro-interpreter-debug`: trace every interpreted tree and report where the stack overflows. */
+  private val debug = ctx.settings.YmacroInterpreterDebug.value
+  /** Ring buffer of the last interpreted trees, for the stack overflow report. */
   private val recentTrees = new Array[Tree](128)
   private var recentIdx = 0
-  private var steps = 0L
-  private var newCount = 0L
   private def interpretTree0(tree: Tree)(using Env): Object = tree match {
     case Literal(Constant(value)) =>
       interpretLiteral(value)
@@ -299,8 +225,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
           else throw new StopInterpretation(em"${tree.symbol} could not be inlined", tree.srcPos)
 
     case tree: Ident if env.contains(tree.symbol) =>
-      if debugEnabled && tree.symbol.name.toString == "x" then
-        Console.err.println(s"[identLookup] sym=${tree.symbol} id=${System.identityHashCode(tree.symbol)} boundValueClass=${env(tree.symbol).getClass} owner=${tree.symbol.owner}")
       env(tree.symbol) match
         case v: InterpretedVar => v.value
         case v: LocalLazyVal => v.force()
@@ -329,8 +253,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     // isn't currently bound (e.g. reached via a static call) falls back to
     // its `ModuleValue`, same as an explicit module access would produce.
     case tree: This =>
-      if debugEnabled then
-        Console.err.println(s"[interpThis] sym=${tree.symbol} id=${System.identityHashCode(tree.symbol)} envKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
       env.get(tree.symbol) match
         case Some(v) => v
         case None if tree.symbol.is(Module) => ModuleValue(tree.symbol)
@@ -426,9 +348,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
       // sites (native Scala code in this very file) needs the genuine
       // exception type to actually match, not our wrapper's.
       interpretCases(cases, scrutinee).getOrElse {
-        if debugEnabled then
-          try Console.err.println(s"[unmatchedMatch] at ${tree.sourcePos} selector=${selector.show} cases=${cases.map(_.pat.show)} scrutinee=$scrutinee")
-          catch case scala.util.control.NonFatal(e) => Console.err.println(s"[unmatchedMatch] (show failed: $e) scrutinee=$scrutinee")
         throw new MatchError(scrutinee)
       }
 
@@ -598,8 +517,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
           fn.qualifier.tpe.classSymbol, fnSym.info.firstParamTypes.headOption.fold(NoSymbol)(_.classSymbol))
       else if fnSym == defn.throwMethod then
         val thrown = interpretTree(rawArgs.head)
-        if debugEnabled then
-          Console.err.println(s"[interpThrow] at ${tree.sourcePos} value=$thrown")
         throw InterpretedThrow(thrown)
       else if (fnSym.isConstructor)
         // `new Foo[T](...)`: the type arguments sit on the constructor's
@@ -1034,8 +951,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
 
   private def matchCase(c: CaseDef, scrutinee: Object)(using Env): Option[Object] =
     val r0 = matchPattern(c.pat, scrutinee)
-    if debugMatchEnabled then
-      Console.err.println(s"[matchCase] pat=${c.pat.show} matched=${r0.isDefined}")
     r0.flatMap { newEnv =>
       if c.guard.isEmpty || asBoolean(interpretTree(c.guard)(using newEnv))
       then Some(interpretTree(c.body)(using newEnv))
@@ -1139,8 +1054,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
           interpretedEquals(patValue, scrutinee)
       if matches then Some(env) else None
     case UnApply(fun, unapplyImplicits, patterns) =>
-      if debugEnabled then
-        Console.err.println(s"[matchPattern UnApply] fun.getClass=${fun.getClass.getSimpleName} fun.symbol=${fun.symbol} fun.symbol.owner=${fun.symbol.owner} fun=${fun.show}")
       // Not general case-class/quote-pattern deconstruction (still
       // unsupported) -- just the common `TypeTest`-style shape (`case
       // SomeTypeTest(x) => ...`). `fun.symbol` is useless for telling *which*
@@ -1700,12 +1613,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
               // instances, not a wrapper) is an instance of the target
               // class. Covers most `quotes.reflect` type-shape TypeTests
               // without needing one hand-written case per name.
-              if debugEnabled then
-                Console.err.println(s"[genericTypeTest] name=$name resolved=${typeTestClass(name)}")
               typeTestClass(name).map(cls => (v: Object) =>
                 val r = cls.isInstance(v)
-                if debugEnabled then
-                  Console.err.println(s"[genericTypeTest.check] name=$name cls=$cls v=$v vClass=${if v == null then "null" else v.getClass} result=$r")
                 if r then Some(List(v)) else None).orElse(realTypeTest(name))
       // `scala.util.matching.Regex#unapplySeq(target)` (e.g. a macro's own
       // `value match { case SomeRegex(_*) => ... }`, used by ip4s's own
@@ -1732,17 +1641,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
               val groupNames = asObjectList(inst.fields("groupNames")).map(_.toString)
               new scala.util.matching.Regex(inst.fields("pattern").toString, groupNames*)
           val qualValue = interpretTree(qual)
-          if debugEnabled then
-            Console.err.println(s"[regexReceiver] qualValue.getClass=${if qualValue == null then "null" else qualValue.getClass} isDefinedAt asRegex=${asRegex.isDefinedAt(qualValue)}")
           qualValue match
             case asRegex(r) =>
-              if debugEnabled then
-                Console.err.println(s"[regexReceiver] real regex pattern=${r.pattern}")
               Some {
                 case s: CharSequence =>
                   val res = r.unapplySeq(s)
-                  if debugEnabled then
-                    Console.err.println(s"[regexReceiver] unapplySeq(${s}) = $res")
                   res.map(_.asInstanceOf[List[Object]])
                 case _ => None
               }
@@ -2048,8 +1951,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
       case _ => None
 
   private def matchQuoteBodyTree(pat: Tree, scrutTree: Tree, scope: scala.quoted.runtime.impl.Scope, bindingSyms: Set[Symbol], termAliases: Map[Symbol, Symbol] = Map.empty)(using env: Env): Option[Env] =
-    if debugMatchEnabled then
-      Console.err.println(s"[matchQuoteBodyTree] pat=${pat.getClass.getSimpleName}(${pat.show}) scrutTree=${scrutTree.getClass.getSimpleName}(${scrutTree.show})")
     (pat, scrutTree) match
     // An inline call's expansion without bindings is matched as the expansion, as the real quote
     // matcher does (ducktape's `Renamer.camelCase.toSnakeCase` eta-expanded: the lambda's body is
@@ -2262,8 +2163,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     if holeSyms.nonEmpty then ctx1.gadtState.addToConstraint(holeSyms)(using ctx1)
     inContext(ctx1) {
       val matches = scrutType.widenTermRefExpr <:< patType
-      if debugMatchEnabled then
-        Console.err.println(s"[matchStructuralTypePattern] patType=${patType.show} scrutType=${scrutType.show} holes=${holeSyms.mkString(",")} matches=$matches")
       if !matches then None
       else Some(holeSyms.map { sym =>
         val fromAbove = sym.hasAnnotation(defn.QuotedRuntimePatterns_fromAboveAnnot)
@@ -2349,8 +2248,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         if holes.isEmpty then
           if scrutType <:< patType then Some(Map.empty) else None
         else matchStructuralTypePattern(holes.toList, patType, scrutType)
-    if debugMatchEnabled then
-      Console.err.println(s"[unifyPatternType] patType=${patType.show} scrutType=${scrutType.show} bindingSyms=${bindingSyms.mkString(",")} result=$result")
     result
 
   private def constantTag(kind: String): Option[Int] =
@@ -2854,8 +2751,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         // then called `length` on it.
         else if isStdlibHostValue(v) && hostTraitTests.contains(flatClassName(cls)) then hostTraitTests(flatClassName(cls))(v)
         else true
-      if debugEnabled then
-        Console.err.println(s"[matchesRuntimeType] v.getClass=${if v == null then "null" else v.getClass} tpe=${tpe.show} cls=$cls cls.exists=${cls.exists} cls.isClass=${cls.isClass} actual=$actual actual.exists=${actual.exists} baseClasses=${if actual.exists && actual.isClass then actual.asClass.baseClasses else Nil} result=$result")
       result
 
   /** `a == b` where `a` is an interpreted instance of a class declaring its OWN
@@ -2945,8 +2840,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
 
   private def interpretStaticCall(moduleClass: Symbol, fn: Symbol, rawArgs: List[Tree], typeArgs: List[Type] = Nil)(using Env): Object =
     lazy val args = evalNonErased(rawArgs, fn)
-    var intrinsic = programRuntimeCall(fn, args)
-    if intrinsic.isEmpty then intrinsic = hostLibraryOverride(fn, args)
+    var intrinsic = hostLibraryOverride(fn, args)
     if intrinsic.isEmpty then intrinsic = interpretCollectionFactory(moduleClass, fn, args)
     if intrinsic.isEmpty then intrinsic = interpretBoxingIntrinsic(fn, args)
     if intrinsic.isEmpty then intrinsic = interpretJavaReflectionIntrinsic(fn, args)
@@ -3457,7 +3351,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         srcPos)
     lazy val args = evalNonErased(rawArgs, fn)
     val collectionFactory = receiver match
-      case ModuleValue(cls) => programRuntimeCall(fn, args).orElse(interpretCollectionFactory(cls, fn, args))
+      case ModuleValue(cls) => interpretCollectionFactory(cls, fn, args)
       case _ => None
     val concreteCls = receiverConcreteClass(receiver)
     // `fn` is whatever symbol the call site's *static* type resolved to
@@ -3566,8 +3460,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
           })
           receiver match
             case inst: InterpretedInstance =>
-              if debugEnabled then
-                Console.err.println(s"[valRead] fn=${fn.showLocated} dispatchFn=${dispatchFn.showLocated} cls=${inst.cls} fieldKeys=${inst.fields.keys.mkString(",")} uninit=$uninitialized hasField=${inst.fields.contains(fn.name.toString)} fieldVal=${inst.fields.get(fn.name.toString).map(v => if v == null then "null" else v.getClass.getName)}")
               // `inst.outerEnv` (captured when this instance was
               // constructed, e.g. an anonymous class body's free lexical
               // references like `flatMap`'s own pattern-bound `c` in `new
@@ -3711,8 +3603,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
                         // same-signature scan both correctly handle the
                         // *simpler* covariant-return case above.
                         scan(matchSignature = true).orElse(scan(matchSignature = false)).getOrElse(NoSymbol)
-                    if debugEnabled || outerDiag then
-                      Console.err.println(s"[abstractDispatch] receiver=${receiver.getClass.getSimpleName} fn=${fn.showLocated} concreteCls=$concreteCls overriding=$overriding concrete=$concrete concreteTree=${resolveExternalDefTree(concrete).getClass.getSimpleName} baseClasses=${concreteCls.asClass.baseClasses}")
                     resolveExternalDefTree(concrete) match
                       case ddef: DefDef if !ddef.rhs.isEmpty => callUserDefDef(Some(receiver), ddef, args)
                       case _ => notInterpretable(fn)
@@ -3730,12 +3620,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
    *  (only for diagnostics: "Unexpected tree" errors list the top frames).
    */
   private var defStack: List[Symbol] = Nil
-  /** The interpreted call stack (innermost first) where the first `StopInterpretation` was raised. */
-  var stopStack: List[Symbol] = Nil
-  /** The last exception that unwound an interpreted call, and the interpreted stack it was thrown
-   *  from (innermost first): the stack trace of an uncaught program exception. */
-  var lastThrown: Throwable | Null = null
-  var lastThrowStack: List[Symbol] = Nil
   private var reportedStackOverflow = false
   /** Type arguments of the instance call being dispatched (read by `interpretQuotesApi`). */
   private var currentTypeArgs: List[Type] = Nil
@@ -3743,20 +3627,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
   private def callUserDefDef(receiver: Option[Object], ddef: DefDef, args: List[Object], typeArgs: List[Type] = Nil)(using Env): Object =
     val saved = defStack
     defStack = ddef.symbol :: saved
-    val savedWindow = debugWindow
-    if debugFn != null && ddef.symbol.name.toString == debugFn then debugWindow = true
     try callUserDefDef0(receiver, ddef, args, typeArgs)
     catch
-      case e: StopInterpretation =>
-        if stopStack.isEmpty then stopStack = defStack
-        throw e
-      case e: Throwable if !e.isInstanceOf[scala.util.control.ControlThrowable] && !e.isInstanceOf[LabeledReturn] =>
-        if e ne lastThrown then
-          lastThrown = e
-          lastThrowStack = defStack
-        throw e
       case so: StackOverflowError =>
-        if !reportedStackOverflow then
+        if debug && !reportedStackOverflow then
           reportedStackOverflow = true
           Console.err.println(s"[stackOverflow] interpreted call depth=${defStack.size}; innermost frames: ${defStack.take(30).map(_.showLocated).mkString("\n   ")}")
           val lastTrees = (0 until 40).flatMap(i => Option(recentTrees((recentIdx - 1 - i) & 127))).map(t => s"${t.getClass.getSimpleName} @${t.srcPos.line + 1}: ${t.show.take(110).replace("\n", " ")}")
@@ -3764,7 +3638,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         throw so
     finally
       defStack = saved
-      debugWindow = savedWindow
 
   private def callUserDefDef0(receiver: Option[Object], ddef: DefDef, args: List[Object], typeArgs: List[Type] = Nil)(using Env): Object =
     val params = ddef.termParamss.flatten.map(_.symbol)
@@ -3838,8 +3711,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
       // `unexpectedTree` for a `This` nothing here ever bound.
       case _ => receiverConcreteClass(value)
     val withOwner = env.updated(owner, value)
-    if debugEnabled then
-      Console.err.println(s"[bindThis] owner=$owner value.getClass=${value.getClass} cls=$cls clsExists=${cls.exists} clsIsClass=${cls.exists && cls.isClass} baseClasses=${if cls.exists && cls.isClass then cls.asClass.baseClasses else Nil}")
     if cls.exists && cls.isClass then
       // Fill in gaps only -- never clobber a base-class key `env` already
       // carries (from `callUserDefDef`'s `inst.outerEnv` base). A self-type
@@ -4100,7 +3971,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         // thrown-in-normal-control-flow exception, not just an "unreachable"
         // fallback), reached through http4s's `uri"..."` literal macro.
         case "IndexOutOfBoundsException" => Some(new IndexOutOfBoundsException(m))
-        // Whole programs (`ScalinoInterpret`) throw the common rest of `java.lang`/`java.util`/`java.io` too.
+        // The common rest of `java.lang`/`java.util`/`java.io`.
         case "Exception" => Some(new Exception(m))
         case "Throwable" => Some(new Throwable(m))
         case "Error" => Some(new Error(m))
@@ -4206,12 +4077,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
       case _ => None
 
   private def interpretNew(fn: Symbol, rawArgs: List[Tree], newType: Type = NoType)(using Env): Object =
-    newCount += 1
-    if newCount % 50000L == 0L && outerDiag then
-      Console.err.println(s"[newWatchdog] news=$newCount cls=${fn.owner.showLocated} type=${newType.show.take(80)} depth=${defStack.size} frames=${defStack.take(6).map(_.showLocated).mkString(" <- ")}")
-    if debugEnabled then
-      val dt = fn.owner.primaryConstructor.defTree
-      Console.err.println(s"[interpretNew] cls=${fn.owner} ctorDefTreeEmpty=${dt.isEmpty} ctorDefTreeClass=${dt.getClass.getSimpleName} rawArgs=${rawArgs.map(t => s"${t.getClass.getSimpleName}(isEmpty=${t.isEmpty})")}")
     // `new Array[T](len)`: `Array` is compiler-magic (erasure/the backend
     // turns it into a real JVM `newarray`/`anewarray` instruction, never
     // real bytecode with an actual constructor), so it has no retained
@@ -4320,16 +4185,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
                 envKeys(outerEnv).foldLeft(bound)((e, k) => if e.contains(k) then e else e.updated(k, outerEnv(k)))
               case _ => bound
           case None =>
-            if !env0.contains(cls.owner) && outerDiag then Console.err.println(s"[outerDiag] cls=$cls prefix=${tr.prefix} prefixClass=${tr.prefix.getClass.getSimpleName}")
             env0
       case other =>
-        if !env0.contains(cls.owner) && outerDiag then Console.err.println(s"[outerDiag] cls=$cls newType=$newType other=${other.getClass.getSimpleName}")
         env0
 
-  private def interpretNewFromTree(fn0: Symbol, rawArgs: List[Tree], newType: Type = NoType, existing: InterpretedInstance = null)(using Env): Object =
-    // A JDK constructor stands for the same-signature constructor of the
-    // javalib class implementing it (which may be that class's primary one).
-    val fn = if fn0.is(JavaDefined) then javalibOverlay.map(_.treeFor(fn0)).filter(!_.isEmpty).fold(fn0)(_.symbol) else fn0
+  private def interpretNewFromTree(fn: Symbol, rawArgs: List[Tree], newType: Type = NoType, existing: InterpretedInstance = null)(using Env): Object =
     // A secondary/auxiliary constructor (`def this(...) = this(...)`,
     // e.g. `scala.util.matching.Regex`'s own `def this(regex: String,
     // groupNames: String*) = this(Pattern.compile(regex), groupNames*)`):
@@ -4371,7 +4231,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
             case Block((delegate @ Call(callee, _)) :: rest, expr) if callee.symbol.isConstructor =>
               val instance = interpretTree(delegate)(using withParams)
               // a block, not statement by statement: the body may declare locals
-              // (`val hi = ...` in javalib's `BigInteger(sign, lVal)`)
+              // (`val hi = ...` in `BigInteger(sign, lVal)`)
               interpretBlock(rest, expr)(using bindThis(withParams, fn.owner, instance))
               instance
             case _ => notInterpretable(fn)
@@ -4421,8 +4281,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         // must match that shape or later clauses get silently dropped by
         // `bindNonErased`'s size-mismatch fallback.
         val params = ddef.termParamss.flatten.map(_.symbol)
-        if debugEnabled then
-          Console.err.println(s"[interpretNew] params=$params ddef.rhs=${ddef.rhs.show}")
         val bound = bindNonErased(params, rawArgs)
         // Start from the *ambient* env (not `emptyEnv`) only for a genuinely
         // non-static inner class (e.g. `ClassValueCompat`'s private
@@ -4499,8 +4357,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         // parent's param names, then does the same for the parent itself.
         def bindSuperCtorFields(cls: Symbol, env0: Env, depth: Int): Unit =
           val superCall = moduleSuperCtorCall(cls)
-          if debugEnabled then
-            Console.err.println(s"[anonSuperCtor] cls=$cls superCall=${superCall.map(_.show)}")
           superCall.foreach { parent =>
             val (leadingStats, callTree) = parent match
               case Block(stats, expr) => (stats, expr)
@@ -4516,8 +4372,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
                 val superParams = superFn.symbol.denot.paramSymss.flatten.filter(_.isTerm)
                 val superRawArgs = superArgss.flatten
                 val superBound = bindNonErased(superParams, superRawArgs)(using env0)
-                if debugEnabled then
-                  Console.err.println(s"[anonSuperCtor] superParams=$superParams superRawArgs=$superRawArgs superBound=$superBound")
                 superBound.foreach((p, v) => instance.fields.getOrElseUpdate(p.name.toString, v))
                 val parentCls = superFn.symbol.owner
                 // A JDK exception class as the parent (`class E(m: String) extends Exception(m)`):
@@ -4529,16 +4383,12 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
                     case c: InterpretedInstance if c.cls.derivesFrom(defn.ThrowableClass) => instance.fields.getOrElseUpdate(ThrowableCauseField, c)
                     case _ =>
                   }
-                if depth < 16 && (ancestorExposesParamFields || programMode) then
+                if depth < 16 && ancestorExposesParamFields then
                   if parentCls.isClass && !parentCls.is(JavaDefined) && parentCls != defn.ObjectClass then
                     bindSuperCtorFields(parentCls, superBound.foldLeft(env0)((e, pv) => e.updated(pv._1, pv._2)), depth + 1)
               case _ =>
-                if debugEnabled then
-                  Console.err.println(s"[anonSuperCtor] callTree did not match Call-with-constructor: ${callTree.getClass} ${callTree.show}")
           }
-        // A whole program (`programMode`) runs every parent constructor call: there is no macro
-        // derivation to keep the narrower behaviour for.
-        if fn.owner.isAnonymousClass || ancestorExposesParamFields || programMode then
+        if fn.owner.isAnonymousClass || ancestorExposesParamFields then
           bindSuperCtorFields(fn.owner, withParams, 0)
         instance
       case _ if rawArgs.forall(_.isEmpty) =>
@@ -4643,13 +4493,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     // `TypeDef` inside that. A no-op for the original module-class use case
     // (already top-level, so `topLevelClass` returns the same symbol).
     val root = moduleClass.topLevelClass.asClass.rootTree
-    if debugEnabled then
-      Console.err.println(s"[moduleSuperCtorCall] cls=$moduleClass topLevelClass=${moduleClass.topLevelClass} root.isEmpty=${root.isEmpty} root.getClass=${root.getClass.getSimpleName}")
     if root.isEmpty then None
     else
       val found = findTemplate(root, moduleClass)
-      if debugEnabled then
-        Console.err.println(s"[moduleSuperCtorCall] findTemplate found=${found.isDefined}")
       found.flatMap(_.parents.find(constructorCallParent))
 
   /** Generalizes the `CodecMakerConfig`/`moduleSuperCtorCall` trick above to
@@ -4885,9 +4731,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
   /** Local classes met while interpreting blocks, by (possibly re-owned) class symbol. */
   private val localClassTrees = mutable.Map.empty[Symbol, TypeDef]
 
-  /** Bodies of JDK classes from scala-native's javalib TASTy, see `JavalibOverlay`. */
-  private lazy val javalibOverlay: Option[JavalibOverlay] = JavalibOverlay.fromSettings()
-
   /** `String` and boxed-primitive receivers: see `HostValueCalls`. */
   private def hostValueCall(receiver: Object, fn: Symbol, args: List[Object]): Option[Object] =
     receiver match
@@ -4910,18 +4753,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
       else HostResourceCalls.static(owner, fn.name.toString, args)
     else None
 
-  /** An interpreted instance of a javalib class whose `toString` has a real body. */
-  private def hasJavalibToString(receiver: Object)(using Context): Boolean = receiver match
-    case inst: InterpretedInstance if javalibOverlay.exists(_.isShadow(inst.cls)) =>
-      val m = inst.cls.info.member(nme.toString_).suchThat(_.is(Method)).symbol
-      m.exists && m.owner != defn.ObjectClass && !resolveExternalDefTree(m).isEmpty
-    case _ => false
-
   private def resolveExternalDefTree(sym: Symbol)(using Context): Tree =
     if !sym.defTree.isEmpty then sym.defTree
-    else if javalibOverlay.exists(o => o.isShadow(sym) || (sym.is(JavaDefined) && !o.treeFor(sym).isEmpty)) then
-      val t = javalibOverlay.get.treeFor(sym)
-      t
     else if sym.maybeOwner.exists && localClassTrees.contains(sym.owner) && findDefTree(localClassTrees(sym.owner), sym).isDefined then
       findDefTree(localClassTrees(sym.owner), sym).get
     else
@@ -5210,11 +5043,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
   private def notInterpretable(sym: Symbol): Nothing =
     val hint =
       if sym.isDefinedInCurrentRun || !sym.defTree.isEmpty then ""
-      else if sym.is(JavaDefined) then
-        // JDK classes have no TASTy of their own: their bodies come from
-        // javalib's (`JavalibOverlay`), except the host-native `java.lang` core.
-        if javalibOverlay.isEmpty then " (a JDK method: its body is only available through javalib-tasty.jar, which is not on the classpath)"
-        else " (a JDK method that javalib's TASTy does not define, or a host-native `java.lang` class such as String/boxes/Math whose methods are handled by `HostValueCalls`)"
+      else if sym.is(JavaDefined) then " (a JDK method: there is no body to interpret)"
       else " (its definition tree is not retained -- likely defined in a separately-compiled dependency; " +
            "this own-implementation interpreter does not yet unpickle cross-module TASTy bodies, see docs/findings.md)"
     throw new StopInterpretation(
@@ -5393,8 +5222,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
           val pickled = args(0).asInstanceOf[String | List[String]]
           val types = args(1).asInstanceOf[Seq[scala.quoted.Type[?]] | Null]
           val res = q.unpickleTypeV2(pickled, types)
-          if outerDiag then
-            Console.err.println(s"[unpickleTypeDiag] types=${if types == null then "null" else types.map(t => t match { case ti: scala.quoted.runtime.impl.TypeImpl => ti.typeTree.tpe.show; case o => String.valueOf(o) }).mkString("[", "; ", "]")} result=${res match { case ti: scala.quoted.runtime.impl.TypeImpl => ti.typeTree.tpe.show; case o => String.valueOf(o) }}")
           res.asInstanceOf[Object]
         }
 
@@ -5473,8 +5300,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         args.headOption.collect { case t: Type => t.simplified }
       case "classSymbol" if ownerName == "TypeReprMethods" =>
         args.headOption.collect { case t: Type =>
-          if debugEnabled then
-            Console.err.println(s"[classSymbol] t=${t.show} tId=${System.identityHashCode(t)} tClass=${t.getClass} classSymbol=${t.classSymbol} exists=${t.classSymbol.exists}")
           if t.classSymbol.exists then Some(t.classSymbol) else None
         }
       case "typeSymbol" if ownerName == "TypeReprMethods" =>
@@ -5590,8 +5415,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
       case "companionModule" if ownerName == "SymbolMethods" =>
         args.headOption.collect { case s: Symbol =>
           val cm = s.denot.companionModule
-          if debugEnabled then
-            Console.err.println(s"[companionModule] s=$s id=${System.identityHashCode(s)} cm=$cm cmId=${System.identityHashCode(cm)}")
           cm
         }
       case "companionClass" if ownerName == "SymbolMethods" =>
@@ -5712,8 +5535,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
       case "requiredMethod" if ownerName == "SymbolModule" =>
         args match { case (path: String) :: Nil => Some(requiredMethod(path)); case _ => None }
       case "spliceOwner" if ownerName == "SymbolModule" =>
-        if debugEnabled then
-          Console.err.println(s"[spliceOwner] ctx.owner=${ctx.owner} id=${System.identityHashCode(ctx.owner)}")
         Some(ctx.owner)
       case "noSymbol" if ownerName == "SymbolModule" =>
         Some(NoSymbol)
@@ -5722,8 +5543,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
           case (owner: Symbol) :: (name: String) :: (tpe: Type) :: flags :: (privateWithin: Symbol) :: Nil =>
             val pw = if privateWithin.isTerm then NoSymbol else privateWithin
             val newSym = newSymbol(owner, name.toTermName, flags.asInstanceOf[FlagSet], tpe, pw)
-            if debugEnabled then
-              Console.err.println(s"[newVal] owner=$owner ownerId=${System.identityHashCode(owner)} name=$name tpe=${tpe.show} newSym=$newSym newSymId=${System.identityHashCode(newSym)} newSym.owner=${newSym.owner} newSym.owner.id=${System.identityHashCode(newSym.owner)}")
             Some(newSym)
           case _ => None
       case "newMethod" if ownerName == "SymbolModule" =>
@@ -7590,8 +7409,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     case f: Function2[Object @unchecked, Object @unchecked, Object @unchecked] @unchecked => (x: Object, y: Object) => f(x, y).asInstanceOf[Integer].intValue
     case other =>
       val compareSym = requiredClass("scala.math.Ordering").info.member(termName("compare")).symbol
-      if outerDiag then
-        Console.err.println(s"[cmpDiag] receiver=${other.getClass.getName} concrete=${receiverConcreteClass(other)} ${other match { case i: InterpretedInstance => "fields=" + i.fields.keys.mkString(","); case m: ModuleValue => "module=" + m.moduleClass; case _ => "" }}")
       (x: Object, y: Object) => callWithValues(other, compareSym, List(x, y)).asInstanceOf[Integer].intValue
 
   /** Calls `sym` on `receiver` through the ordinary instance-call dispatch with
@@ -7715,8 +7532,6 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
     case _ => NoSymbol
 
   private def interpretStdlibIntrinsic(receiver: Object, fn: Symbol, args: List[Object])(using Env): Option[Object] =
-    if debugEnabled then
-      Console.err.println(s"[interpretStdlibIntrinsic] receiver.getClass=${if receiver == null then "null" else receiver.getClass} fn.name=${fn.name} args=${args.map(a => if a == null then "null" else a.getClass)}")
     (receiver, fn.name.toString, args) match
       // `xs.to(VectorMap)` (ducktape) and the like, on a host collection: the companion's `from`.
       // The companion is a `ModuleValue`, or an `InterpretedInstance` once its body ran.
@@ -8613,7 +8428,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader, session: Interpreter.S
         Some((c.charValue to end.charValue))
       case (str: String, "repeat", (n: Integer) :: Nil) => Some(str.repeat(n))
       case (r, "getClass", Nil) if r != null => Some(r.getClass)
-      case (r, "toString", Nil) if !hasJavalibToString(r) => Some(r.toString)
+      case (r, "toString", Nil) => Some(r.toString)
       // `Throwable#getMessage`/`#getCause`: real JDK methods with no
       // retained Scala source, needed by any interpreted `catch` handler
       // that inspects the exception it caught (e.g. a curated real
@@ -8790,9 +8605,7 @@ final class InterpretedInstance(val cls: Symbol, val outerEnv: Map[Symbol, Objec
   /** `Interpreter#bindThis`'s parent type-parameter bindings for this instance, once resolved. */
   private[quoted] var inheritedTypeBindings: List[(Symbol, Type)] | Null = null
   private val clsName: String = cls.name.toString
-  override def toString: String =
-    val render = InterpretedInstance.render
-    if render != null then render(this) else s"$clsName(${fields.mkString(", ")})"
+  override def toString: String = s"$clsName(${fields.mkString(", ")})"
   // A real `case class` gets compiler-generated structural `equals`/
   // `hashCode` (every constructor param compared); a plain class doesn't,
   // keeping ordinary reference identity -- match that distinction here
@@ -8820,13 +8633,6 @@ final class InterpretedInstance(val cls: Symbol, val outerEnv: Map[Symbol, Objec
 /** `InterpretedInstance.fields` keys of an interpreted exception's message and cause. */
 val ThrowableMessageField = "<throwable-message>"
 val ThrowableCauseField = "<throwable-cause>"
-
-object InterpretedInstance:
-  /** Whole-program runs (`Interpreter#runMain`): `toString` of an instance runs its interpreted
-   *  `toString`, so host code printing it (`println`, a host `List`'s own `toString`) shows what the
-   *  program would. Macro expansion keeps the field dump.
-   */
-  var render: (InterpretedInstance => String) | Null = null
 
 /** A local `lazy val` slot: `thunk` runs on first read, and its result is cached. */
 final class LocalLazyVal(thunk: () => Object):
@@ -8889,9 +8695,6 @@ final case class LabeledReturn(label: Symbol, value: Object) extends Exception(n
  */
 final case class InterpretedThrow(value: Object) extends Exception(null, null, false, false)
 
-/** `sys.exit(status)` in an interpreted program: unwinds to `ScalinoInterpret`, which flushes and exits. */
-final case class ProgramExit(status: Int) extends scala.util.control.ControlThrowable
-
 object NonFatalInterpretedException:
   def unapply(ex: Throwable): Option[Throwable] = scala.util.control.NonFatal.unapply(ex)
 
@@ -8910,14 +8713,6 @@ object Interpreter:
       membersOfRun.put(s, r)
       r
   }
-
-  /** The state of `object`s (their `val`s and `var`s) one `Interpreter` leaves behind. Usually
-   *  one per interpreter; the REPL (`ScalinoRepl`) shares one across the interpreters of all its
-   *  inputs, so a later line sees the objects earlier lines initialised.
-   */
-  final class Session:
-    val moduleVars: mutable.Map[(Symbol, String), Object] = mutable.Map.empty
-    val staticFieldCache: mutable.Map[Symbol, Object] = mutable.Map.empty
 
   /** The method names `interpretQuotesApi`'s cases test as literals (generated from its source;
    *  keep in step when adding a case).
@@ -8963,29 +8758,6 @@ object Interpreter:
   private val javaMapClassNames: Set[String] = Set("WeakHashMap", "HashMap", "IdentityHashMap", "LinkedHashMap", "ConcurrentHashMap")
   private val atomicClassNames: Set[String] = Set("AtomicLong", "AtomicInteger", "AtomicBoolean", "AtomicReference")
   private val lambdaTypeMethodsOwners: Set[String] = Set("MethodTypeMethods", "PolyTypeMethods", "TypeLambdaMethods")
-
-  // Cached once, not re-queried on every recursive interpretation step: `sys.env`
-  // rebuilds a whole `Map` from the process environment on every call, and while
-  // that's cheap enough on a real JVM (`System.getenv()` returns an already-parsed,
-  // cached `java.util.Map`) not to matter even hit millions of times, Scala
-  // Native's `System.getenv()`/`sys.env` is measured ~7x more expensive per call
-  // (a 2,000,000-iteration microbenchmark: ~4.8s on JVM vs ~34.8s on Scala Native) --
-  // and this debug gate is checked from ~35 call sites across `interpretTree0`'s own
-  // recursive descent, hit on every node of every macro interpretation. Against a
-  // real, macro-derivation-heavy project (`~/scala/ape`), re-querying `sys.env` on
-  // every step (rather than once here) was severe enough to turn a ~2 minute real
-  // compile into one that hadn't finished after 15+ minutes. The env var can't
-  // change mid-run, so computing this once is always correct, not just a
-  // Scala-Native-specific workaround.
-  /** `SCALINO_OUTER_DIAG`: extra diagnostics on some hot paths (`unpickleTypeV2`, outer-instance
-   *  binding, the step watchdog). Read once: a native `System.getenv` scans the environment. */
-  private[quoted] val outerDiag: Boolean = System.getenv("SCALINO_OUTER_DIAG") != null
-  private val debugOn: Boolean = sys.env.contains("SCALINO_INTERP_DEBUG")
-  /** `SCALINO_INTERP_DEBUG_FN=name`: only trace while inside an interpreted call of method `name`. */
-  private val debugFn: String = sys.env.getOrElse("SCALINO_INTERP_DEBUG_FN", null)
-  private[dotc] var debugWindow: Boolean = debugFn == null
-  private[dotc] def debugEnabled: Boolean = debugOn && debugWindow
-  private[dotc] val debugMatchEnabled: Boolean = sys.env.contains("SCALINO_INTERP_DEBUG_MATCH")
 
   /** Exception that stops interpretation if some issue is found */
   // `ControlThrowable`, not a plain `Exception`: this is a control-flow

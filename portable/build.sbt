@@ -94,12 +94,6 @@ lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     scalacOptions ++= Seq(
       "-Yexplicit-nulls", "-language:unsafeNulls", "-language:implicitConversions",
       "-Wconf:any:silent"
-    ),
-    libraryDependencies ++= Seq(
-      // the REPL prints values with pprint (scalino patch 0052)
-      "com.lihaoyi" %%% "pprint" % "0.9.6",
-      "com.lihaoyi" %%% "fansi" % "0.5.1",
-      "com.lihaoyi" %%% "sourcecode" % "0.4.3-M5"
     )
   )
   .jvmSettings(
