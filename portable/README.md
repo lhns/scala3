@@ -16,10 +16,9 @@ The sub-build (`build.sbt`) is independent of the repo's own build. Layout:
 | `build.sbt` | `compilerJVM`, `compilerJS`, `compilerNative` (one crossProject over the repo's sources), `javalibNode` |
 | `compiler/{shared,jvm,js,native}` | host-specific sources; `compiler/js/launcher/dotc.js` runs the linked JS in a worker thread with a big stack |
 | `javalib-node/` | the JDK classes Scala.js lacks (`java.io.File`, `java.nio.file.*`, zip reading...) over Node's `fs`; see its README |
-| `vendor/` | Scala.js IR and Scala Native `nir`/`nscplugin`/`util` sources |
-| `docker/` | Linux container: Native build, Node smoke, stress, benchmark |
-| `test/` | `smoke.sh`, `win-chain.sh`, fixtures, golden hashes |
-| `docs/js-link-inventory.md` | historical, see its header |
+| `vendor/` | Scala Native `nir`/`nscplugin`/`util` sources and their patches; the Scala.js IR replacement file |
+| `docker/` | Linux container: Native build, stress, benchmark |
+| `test/` | `smoke.sh`, `run.sh` (runs it on a given host), fixtures, golden hashes |
 
 ## Build and run
 
@@ -43,7 +42,7 @@ sbt compilerJS/fastLinkJS
 node compiler/js/launcher/dotc.js <dotc arguments>
 ```
 
-`dotc.js` loads `compiler/js/target/scala-3.10.0/compiler-fastopt/main.js` (or `$DOTC_MAIN`) in a worker with a
+`dotc.js` loads `compiler/js/target/fastopt/main.js` (or `$DOTC_MAIN`) in a worker with a
 256 MB stack (`$DOTC_STACK_MB`). Node 18+; tested with Node 22 on Windows and Linux.
 
 ### Scala Native (Linux x86_64, via Docker)
@@ -90,13 +89,15 @@ dotc -javabootclasspath java.base.jar -classpath <stdlib TASTy jar>:<target libr
 ## Tests
 
 ```
-DOTC="java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Xss512m -cp $(cat target/jvm.cp) dotty.tools.dotc.Main" test/smoke.sh   # JVM
-DOTC="node compiler/js/launcher/dotc.js"                  test/smoke.sh      # Node
-portable/docker/build-native.sh                                              # Native: builds, then smokes in the container
-portable/docker/node-smoke.sh                                                # Node on Linux, in the container
-portable/docker/jvm-smoke.sh                                                 # the JVM build on Linux, in the container
-portable/docker/stress.sh 100                                                # Native: 100 macro compiles
+sbt "export compilerJVM/Runtime/fullClasspath" | tail -1 > target/jvm.cp     # once, for `jvm`
+test/run.sh jvm node                      # the JVM build, then the Node build, on this machine
+docker/build-native.sh                    # Native: builds, then smokes in the container
+test/run.sh native                        # smoke the already built Native binary again
+test/run.sh docker-node docker-jvm        # the Node and JVM builds on Linux, in the container
+docker/stress.sh 100                      # Native: 100 macro compiles
 ```
+
+`test/run.sh` runs `test/smoke.sh`; `DOTC=<launcher> test/smoke.sh` does the same for any other dotc.
 
 `test/smoke.sh` (see its header for the options) compiles the cases in `test/fixtures` for the Scala.js and Scala
 Native targets and compares every output file (`.sjsir`, `.nir`, `.tasty`) with a fixed reference:
@@ -108,7 +109,7 @@ Native targets and compares every output file (`.sjsir`, `.nir`, `.tasty`) with 
 | `macro` | `Macro_1` then `Use_2`: inline + quoted macros interpreted against stdlib code, `-Yretain-trees` in both steps |
 | `neg` | must fail with exit code 1 and the published compiler's diagnostics |
 | `scalino`, `scalino-same-run` | scalino's interpreter fixtures (separate compilation; macros used in their own run) |
-| `pos` | 112 single-file `tests/pos` sources (no special flags), compiled one by one for the Scala.js target |
+| `pos` | the 112 single-file `tests/pos` sources (no special flags) named in `test/pos-sample.txt`, compiled one by one for the Scala.js target |
 | `load` | `basic`, `semantics`, `macro` and three `pos` files, each compiled 4 times at the same time: the outputs must equal the reference and each other |
 
 **What "identical" means.** For every unit except `neg` the reference is a golden hash list
@@ -170,7 +171,7 @@ where applicable, against the goldens, with the canonical `java.base.jar`:
 | Node (Windows) | all pass | 47 min |
 | Native (Linux, Docker) | all pass | 0.5 min (smoke only) |
 | Node (Linux, Docker) | all pass | 105 min |
-| JVM (Linux, Docker) | all pass (`docker/jvm-smoke.sh`) | 93 min |
+| JVM (Linux, Docker) | all pass (`test/run.sh docker-jvm`) | 93 min |
 
 Determinism: every unit is compiled 3 times (`basic`, `semantics`, `pos` goldens are written from two compiles) and `load` compiles
 4 times concurrently on every host; all outputs are identical. `docker/stress.sh 100` (the `macro` fixture, two steps, 100 times with the Native

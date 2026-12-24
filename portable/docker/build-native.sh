@@ -5,7 +5,7 @@
 #   GC=immix|commix   (default immix)
 #   SMOKE=0    skip the smoke test
 # The sources go into the container as a tar stream (compiler/src, tasty/src, interfaces/src, portable,
-# no target/ dirs); a read-only bind mount of the whole worktree was far slower on Docker Desktop.
+# the tests/pos files of test/pos-sample.txt, no target/ dirs); a read-only bind mount of the whole worktree was far slower on Docker Desktop.
 # /work (sources + sbt target dirs) and /cache (sbt, coursier, ivy) are named volumes, so repeated
 # runs recompile incrementally; `docker volume rm dotc-native-work` forces a from-scratch build.
 # The binary and logs end up in portable/target/docker-out/ (the only host bind mount).
@@ -21,7 +21,8 @@ if command -v cygpath >/dev/null 2>&1; then OUT_H="$(cygpath -m "$OUT")"; HERE_H
 else OUT_H="$OUT"; HERE_H="$HERE"; fi
 
 docker build -q -t dotc-native-build "$HERE_H"
-tar -C "$ROOT" --exclude=target --exclude=.bsp -cf "$OUT/src.tar" compiler/src tasty/src interfaces/src portable
+tar -C "$ROOT" --exclude=target --exclude=.bsp -cf "$OUT/src.tar" compiler/src tasty/src interfaces/src portable \
+  $(tr -d '\r' < "$ROOT/portable/test/pos-sample.txt" | sed 's|^|tests/pos/|')
 # CRLF checkouts (Windows) would break the shell scripts
 UNPACK='mkdir -p /work/repo && rm -rf /work/repo/portable/test && tar -C /work/repo -xf /out/src.tar && find /work/repo/portable -name "*.sh" -exec sed -i "s/\x0d$//" {} + && exec bash /work/repo/portable/docker/inner.sh'
 docker run --rm -i -v "$OUT_H:/out" -v dotc-native-cache:/cache -v dotc-native-work:/work \
