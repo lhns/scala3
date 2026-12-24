@@ -30,6 +30,9 @@
 # Optional env:
 #   TARGETS="js native"                 subset of targets to check (default both)
 #   CASES="basic semantics macro neg scalino scalino-same-run pos load"  subset of cases (default all; pos only runs for js)
+#   FAST=1                              quick check for every commit: basic semantics macro neg, and the first POS_MAX
+#                                       (default 20) pos files
+#   POS_MAX=N                           only the first N pos files (0, the default: all)
 #   REF_JAVA="java -Dfile.encoding=UTF-8 ..."  JVM running the published reference compiler (UTF-8 so that diagnostics
 #                                       quoting non-ASCII source compare equal; give a JVM DOTC the same -D flags)
 # Downloads (once) published jars to portable/target/jars (see fetch-jars.sh) and caches the reference
@@ -43,7 +46,9 @@ JARS="$PORTABLE/target/jars"
 : "${DOTC:?set DOTC to the dotc launcher command}"
 REF_JAVA="${REF_JAVA:-java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8}"
 TARGETS="${TARGETS:-js native}"
-CASES="${CASES:-basic semantics macro neg scalino scalino-same-run pos load}"
+if [[ -n "${FAST:-}" ]]; then CASES="${CASES:-basic semantics macro neg pos}"; POS_MAX="${POS_MAX:-20}"
+else CASES="${CASES:-basic semantics macro neg scalino scalino-same-run pos load}"; fi
+POS_MAX="${POS_MAX:-0}"  # 0: every pos file
 
 "$HERE/fetch-jars.sh" || exit 2
 
@@ -234,6 +239,7 @@ for t in $TARGETS; do
         [[ $t == js ]] || continue
         before=$npass; total=0
         for f in "$FIX"/pos/*.scala; do
+          [[ $POS_MAX -gt 0 && $total -ge $POS_MAX ]] && break
           total=$((total+1)); QUIET=1 check_unit "$t" "pos-$(basename "$f" .scala)" plain 0 "$FIX/pos" "$(basename "$f")"
         done
         echo "[$t/pos] $((npass-before)) of $total sampled tests/pos files pass" ;;
