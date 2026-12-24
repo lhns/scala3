@@ -1,0 +1,48 @@
+# What this fork changes outside portable/, against 3.10.0 (checked by check-upstream-diff.sh).
+# One path per line, then "# category: reason". Categories: seam (a call into HostCompat or config.Properties),
+# neutral (same behaviour in both builds), fix (upstream-able), test, fork-only (no upstream counterpart), notice.
+NOTICE.md # notice: attributes lolgab/scalino
+compiler/src/dotty/tools/backend/sjs/JSCodeGen.scala # seam: toLowerCaseEnglish (no java.util.Locale)
+compiler/src/dotty/tools/dotc/Driver.scala # seam: newInstance (-Yreporter by class name)
+compiler/src/dotty/tools/dotc/Run.scala # seam: executionContext
+compiler/src/dotty/tools/dotc/ast/Positioned.scala # seam: dumpStack
+compiler/src/dotty/tools/dotc/classpath/ClassPathFactory.scala # seam: toURL, config.Properties.propOrFalse
+compiler/src/dotty/tools/dotc/classpath/DirectoryClassPath.scala # seam: ifHasJrt
+compiler/src/dotty/tools/dotc/config/CliCommand.scala # seam: newContextBase
+compiler/src/dotty/tools/dotc/config/ScalaSettingsProperties.scala # seam: runtimeJavaFeatureVersion
+compiler/src/dotty/tools/dotc/config/ScalaVersion.scala # seam: scalaLibraryVersionNumber
+compiler/src/dotty/tools/dotc/core/Names.scala # fix: deterministic hash codes of type and derived names (NameTest)
+compiler/src/dotty/tools/dotc/core/classfile/DataReader.scala # neutral: relative bulk get (the absolute one is Java 13+)
+compiler/src/dotty/tools/dotc/core/tasty/TastyPrinter.scala # seam: exit
+compiler/src/dotty/tools/dotc/core/unpickleScala2/Scala2Unpickler.scala # seam: dumpStack
+compiler/src/dotty/tools/dotc/inlines/Inliner.scala # fix: opaque type behind an alias in a macro expansion's type (pos-macros/opaque-behind-alias)
+compiler/src/dotty/tools/dotc/parsing/Parsers.scala # neutral: content() parens
+compiler/src/dotty/tools/dotc/parsing/Scanners.scala # neutral: content() parens
+compiler/src/dotty/tools/dotc/printing/MessageLimiter.scala # seam: dumpStack
+compiler/src/dotty/tools/dotc/report.scala # seam: dumpStack, scalaLibraryVersionString
+compiler/src/dotty/tools/dotc/reporting/Reporter.scala # seam: exit
+compiler/src/dotty/tools/dotc/reporting/WConf.scala # neutral: no parens on source, jfile, path
+compiler/src/dotty/tools/dotc/rewrites/Rewrites.scala # neutral: content() parens
+compiler/src/dotty/tools/dotc/sbt/ExtractDependencies.scala # seam: zincHasDependencyByMacroExpansion
+compiler/src/dotty/tools/dotc/transform/CheckUnused.scala # seam: constructorParameterNames
+compiler/src/dotty/tools/dotc/transform/InstrumentCoverage.scala # neutral: content() parens
+compiler/src/dotty/tools/dotc/transform/MegaPhase.scala # seam: declaredMethodNames
+compiler/src/dotty/tools/dotc/transform/PickleQuotes.scala # fix: quote inlined from another file (pos/quote-inlined-from-other-file)
+compiler/src/dotty/tools/dotc/transform/Pickler.scala # fix: ParallelPickling off, for deterministic output (no test: timing)
+compiler/src/dotty/tools/dotc/typer/Migrations.scala # neutral: content() parens
+compiler/src/dotty/tools/dotc/typer/Namer.scala # fix: constructor proxy for a -sourcepath class (pos-special/sourcepath-proxy)
+compiler/src/dotty/tools/dotc/util/HostCompat.scala # fork-only: the seam, upstream's behaviour
+compiler/src/dotty/tools/dotc/util/SourceFile.scala # neutral: content() parens
+compiler/src/dotty/tools/dotc/util/SourcePosition.scala # neutral: content() parens
+compiler/src/dotty/tools/io/FileWriters.scala # seam: scalaLibraryVersionNumber, config.Properties.isWin
+compiler/src/dotty/tools/io/Path.scala # seam: toURL
+compiler/src/dotty/tools/io/PlainFile.scala # fix: equality by path, not interned identity (AbstractFileTest)
+compiler/src/dotty/tools/io/ZipArchive.scala # seam: openMultiReleaseJar
+compiler/test/dotty/tools/dotc/CompilationTests.scala # test: runs pos-special/sourcepath-proxy
+compiler/test/dotty/tools/dotc/core/NameTest.scala # test: name hash codes
+compiler/test/dotty/tools/io/AbstractFileTest.scala # test: PlainFile equality
+tests/pos-macros/opaque-behind-alias/Macro_1.scala # test: Inliner fix
+tests/pos-macros/opaque-behind-alias/Test_2.scala # test: Inliner fix
+tests/pos-special/sourcepath-proxy/Test.scala # test: Namer fix
+tests/pos-special/sourcepath-proxy/p/C.scala # test: Namer fix
+tests/pos/quote-inlined-from-other-file.scala # test: PickleQuotes fix

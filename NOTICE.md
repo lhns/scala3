@@ -99,6 +99,10 @@ major authors were omitted by oversight.
   * The Dotty codebase contains parts which are derived from
     the ScalaPB protobuf library [6], which is under the Apache 2.0 license.
 
+  * dotty.tools.dotc.quoted.Interpreter and related macro interpretation, and
+    the portability patches used by the portable/ build, are adapted from
+    lolgab/scalino [7], which is under the Apache 2.0 license.
+
 
 [1] https://github.com/scala/scala
 [2] https://github.com/adriaanm/scala/tree/sbt-api-consolidate/src/compiler/scala/tools/sbt
@@ -106,3 +110,4 @@ major authors were omitted by oversight.
 [4] https://github.com/scoverage/scalac-scoverage-plugin
 [5] https://github.com/scalameta/metals
 [6] https://github.com/scalapb/protobuf-scala-runtime
+[7] https://github.com/lolgab/scalino
