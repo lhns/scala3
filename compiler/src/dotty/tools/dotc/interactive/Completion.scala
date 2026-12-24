@@ -34,6 +34,8 @@ import dotty.tools.dotc.core.Constants
 import dotty.tools.dotc.core.TypeOps
 import dotty.tools.dotc.core.StdNames
 
+import java.util.logging.Logger
+
 /**
  * One of the results of a completion query.
  *
@@ -47,14 +49,7 @@ case class Completion(label: String, description: String, symbols: List[Symbol])
 
 object Completion:
 
-  // `java.util.logging` has no Scala Native port at all (unlike java.time,
-  // there's no polyfill artifact either) -- these two call sites are both
-  // best-effort diagnostic warnings on a caught, already-swallowed
-  // exception, not load-bearing behavior, so a plain stderr line is a
-  // correct substitute on every backend, not just a Scala-Native workaround.
-  private object logger:
-    def warning(msg: String): Unit = System.err.println(s"[warning] $msg")
-    def fine(msg: String): Unit = System.err.println(s"[fine] $msg")
+  private val logger = Logger.getLogger(this.getClass.getName)
 
   def scopeContext(pos: SourcePosition, tpdPath: List[tpd.Tree], completionContext: Context)(using Context): CompletionResult =
     inContext(completionContext):

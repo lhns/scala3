@@ -32,7 +32,10 @@ def keepSource(f: File): Boolean = {
     "Properties.scala", // replaced by the generated copy, see compilerProperties below
     "MainGenericCompiler.scala", "ClasspathFromClassloader.scala", "ExtractAPI.scala",
     "ShowAPI.scala", "APIUtils.scala", "ThunkHolder.scala", "ProfiledThreadPool.scala"
-  ).contains(n)
+  ).contains(n) &&
+  // IDE support (dotty.tools.dotc.interactive): only the logical-package classpath helpers are used by the batch compiler
+  !(p.contains("/dotty/tools/dotc/interactive/") && !n.startsWith("Logical") && n != "ParsedLogicalPackage.scala") &&
+  !p.endsWith("/dotty/tools/dotc/util/Signatures.scala") // signature help, IDE only
 }
 
 // The contents of dotc's compiler.properties (same keys as the published scala3-compiler jar).
