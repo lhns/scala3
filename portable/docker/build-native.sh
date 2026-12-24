@@ -24,7 +24,8 @@ docker build -q -t dotc-native-build "$HERE_H"
 tar -C "$ROOT" --exclude=target --exclude=.bsp -cf "$OUT/src.tar" compiler/src tasty/src interfaces/src portable \
   $(tr -d '\r' < "$ROOT/portable/test/pos-sample.txt" | sed 's|^|tests/pos/|')
 # CRLF checkouts (Windows) would break the shell scripts
-UNPACK='mkdir -p /work/repo && rm -rf /work/repo/portable/test && tar -C /work/repo -xf /out/src.tar && find /work/repo/portable -name "*.sh" -exec sed -i "s/\x0d$//" {} + && exec bash /work/repo/portable/docker/inner.sh'
+# The old sources are removed first (target dirs stay), so that deleted files do not linger in the volume.
+UNPACK='mkdir -p /work/repo && find /work/repo -type f -not -path "*/target/*" -not -path "*/.bsp/*" -delete && tar -C /work/repo -xf /out/src.tar && find /work/repo/portable -name "*.sh" -exec sed -i "s/\x0d$//" {} + && exec bash /work/repo/portable/docker/inner.sh'
 docker run --rm -i -v "$OUT_H:/out" -v dotc-native-cache:/cache -v dotc-native-work:/work \
   -e MODE="$MODE" -e GC="${GC:-immix}" -e SMOKE="${SMOKE:-1}" \
   dotc-native-build bash -c "$UNPACK"
