@@ -749,12 +749,12 @@ object Parsers {
     var possibleColonOffset: Int = -1
 
     def testChar(idx: Int, p: Char => Boolean): Boolean = {
-      val txt = source.content
+      val txt = source.content()
       idx >= 0 && idx < txt.length && p(txt(idx))
     }
 
     def testChar(idx: Int, c: Char): Boolean = {
-      val txt = source.content
+      val txt = source.content()
       idx >= 0 && idx < txt.length && txt(idx) == c
     }
 
@@ -3082,7 +3082,7 @@ object Parsers {
               val span = Span(start, in.lastOffset)
               warning(IllegalLiteral(), start)
               unpatch(ctx.compilationUnit.source, span)
-              val text = new String(source.content, start, span.end - start)
+              val text = new String(source.content(), start, span.end - start)
               patch(span, s"($text)")
             case _ =>
           in.nextToken()

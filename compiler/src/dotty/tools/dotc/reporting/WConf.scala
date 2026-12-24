@@ -26,10 +26,10 @@ enum MessageFilter:
       val noHighlight = message.msg.message.replaceAll("\\e\\[[\\d;]*[^\\d;]", "")
       pattern.findFirstIn(noHighlight).nonEmpty
     case SourcePattern(pattern) =>
-      val source = message.position.orElse(NoSourcePosition).source()
-      val path = source.jfile()
+      val source = message.position.orElse(NoSourcePosition).source
+      val path = source.jfile
         .map(_.toPath.toAbsolutePath.toUri.normalize().getRawPath)
-        .orElse(source.path())
+        .orElse(source.path)
       pattern.findFirstIn(path).nonEmpty
     case Origin(pattern) =>
       message match
