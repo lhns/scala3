@@ -11,6 +11,8 @@ object HostCompat:
   /** Whether background threads exist (parallel pickling, `Await`). When false, run inline. */
   def supportsThreads: Boolean = true
 
+  private final val MacroThreadName = "dotc-macro"
+
   /** Runs `body` on a dedicated thread with a very large stack and waits for it.
    *
    *  The tree-walking macro interpreter recurses natively (every interpreted call costs several
@@ -20,14 +22,14 @@ object HostCompat:
    *  the runtime's thread resources on macro heavy code (upickle, http4s).
    */
   def runWithBigStack[T](body: => T): T =
-    if Thread.currentThread().getName == "scalino-macro" then body
+    if Thread.currentThread().getName == MacroThreadName then body
     else
       try macroThread.submit(new Callable[T] { def call(): T = body }).get()
       catch case e: ExecutionException => throw e.getCause
 
   private lazy val macroThread: ExecutorService =
     Executors.newSingleThreadExecutor { task =>
-      val thread = new Thread(null, task, "scalino-macro", 512L * 1024 * 1024)
+      val thread = new Thread(null, task, MacroThreadName, 512L * 1024 * 1024)
       thread.setDaemon(true)
       thread
     }
