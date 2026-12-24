@@ -7,8 +7,7 @@ import Contexts.*, SymDenotations.*,  Decorators.*
 import dotty.tools.dotc.ast.tpd
 import TastyUnpickler.*
 import classfile.ClassfileParser
-import Names.{Name, SimpleName}
-import Symbols.Symbol
+import Names.SimpleName
 import TreeUnpickler.UnpickleMode
 
 import dotty.tools.tasty.TastyReader
@@ -81,10 +80,6 @@ class DottyUnpickler(
    */
   def enter(roots: Set[SymDenotation])(using Context): Unit =
     treeUnpickler.enter(roots)
-
-  /** See `TreeUnpickler#enterDetached`. */
-  def enterDetached(tops: scala.collection.mutable.Map[(Symbol, Name), Symbol], load: (Symbol, Name, Context) => Unit)(using Context): Unit =
-    treeUnpickler.enterDetached(tops, load)
 
   protected def treeSectionUnpickler(
     posUnpicklerOpt: Option[PositionUnpickler],

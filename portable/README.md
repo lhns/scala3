@@ -83,9 +83,8 @@ dotc -javabootclasspath java.base.jar -classpath <stdlib TASTy jar>:<target libr
   (since 3.8 the published stdlib jar carries the TASTy; the fixtures in `test/fixtures/macro` call `List`, `Map`,
   `Vector`, `ArrayBuffer`, `groupBy`, `Regex`, `StringBuilder`, folds and string operations).
   JDK classes (`java.math.BigInteger`, `java.util.StringJoiner`, ...) have no TASTy: a macro that calls one that is
-  not one of the interpreter's built-in intrinsics fails with "...its body is only available through
-  javalib-tasty.jar". scalino builds that jar from Scala Native's javalib (`-Xmacro-settings:javalibTasty=<jar>`);
-  this build does not.
+  not one of the interpreter's built-in intrinsics fails with "...there is no body to interpret".
+  `-Ymacro-interpreter-debug` traces the trees the interpreter evaluates.
 
 ## Tests
 
@@ -135,7 +134,7 @@ gives the Windows one). The 39 that differ are:
 - `scalino/i8746` is left out: its macro prints `Expr#toString`, which contains an identity hash.
 
 A fixture directory can hold a `flags` file (extra dotc flags) and an `xfail` file (a message the compile must fail
-with: a known gap, such as `scalino-same-run/interpreter-regressions`, which needs javalib's TASTy for `StringJoiner`).
+with: a known gap, such as `scalino-same-run/interpreter-regressions`, which calls a `StringJoiner` method that has no intrinsic).
 
 **Determinism fixes this depends on.**
 - `82a97d950d`: the JVM pickled on a second thread that interned names concurrently; `Pickler.ParallelPickling` is now `false`.

@@ -299,8 +299,6 @@ object Splicer {
     override protected  def interpretTree(tree: Tree)(implicit env: Env): Object = tree match {
       // Interpret level -1 quoted code `'{...}` (assumed without level 0 splices)
       case Apply(Select(Quote(body, _), nme.apply), _) =>
-        if Interpreter.debugEnabled then
-          Console.err.println(s"[quoteApplyCase] body.show=${body.show}")
         val body1 = body match {
           case expr: Ident if expr.symbol.isAllOf(InlineByNameProxy) =>
             // inline proxy for by-name parameter
@@ -401,15 +399,11 @@ object Splicer {
         // the same way inlining substitutes a type parameter for its
         // argument.
         val typeBindings = env.iterator.collect { case (sym, tp: Type) => (sym, tp) }.toList ++ givenBindings
-        if Interpreter.debugEnabled then
-          Console.err.println(s"[quoteTypeBindings] body2=${body2.show} typeBindings=${typeBindings.map((s, t) => s"$s(${System.identityHashCode(s)})->${t.show}")} fullEnvKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
         val body3 =
           if typeBindings.isEmpty then body2
           else
             val (from, to) = typeBindings.unzip
             new TreeTypeMap(typeMap = tp => resolveDependentType(tp.subst(from, to))).transform(body2)
-        if Interpreter.debugEnabled then
-          Console.err.println(s"[quoteBody3] body2.show=${body2.show} body3.show=${body3.show} body3.tpe=${body3.tpe.show}")
         new ExprImpl(Inlined(EmptyTree, Nil, withOwner(body3)).withSpan(body3.span), SpliceScope.getCurrent)
 
       // Interpret level -1 `Type.of[T]`
@@ -429,8 +423,6 @@ object Splicer {
         new TypeImpl(quoted1.changeNonLocalOwners(ctx.owner), SpliceScope.getCurrent)
 
       case _ =>
-        if Interpreter.debugEnabled && tree.isInstanceOf[tpd.Apply] && tree.show.length < 60 then
-          Console.err.println(s"[spliceFallback] treeClass=${tree.getClass.getSimpleName} show=${tree.show}")
         super.interpretTree(tree)
     }
 
@@ -476,12 +468,8 @@ object Splicer {
               case e: ExprImpl => e
               case f: (AnyRef => Object) @unchecked if fuel > 0 => resolve(f(QuotesImpl()), fuel - 1)
               case other =>
-                if Interpreter.debugEnabled then
-                  Console.err.println(s"[resolveNestedSplices] FAILED expr.show=${expr.show} t.show=${t.show} envKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
                 throw new StopInterpretation(
                   em"Unexpected result interpreting a nested splice: ${other.toString}", t.srcPos)
-            if Interpreter.debugEnabled then
-              Console.err.println(s"[resolveNestedSplices] expr.show=${expr.show} envKeys=${env.keys.map(k => s"$k(${System.identityHashCode(k)})").mkString(",")}")
             val exprImpl = resolve(interpretTree(expr), 8)
             // The same `Expr` can be spliced several times in one quote: give each use its own
             // copy of the definitions it contains (a shared `Bind`/`ValDef` symbol defined at
