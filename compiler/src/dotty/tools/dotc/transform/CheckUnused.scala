@@ -1030,8 +1030,8 @@ object CheckUnused:
             // with aliases into requiredModule("dotty.tools.dotc.ast.tpd")
             val implName = s"dotty.tools.dotc.ast.Trees$$${unapplied.name}"
             try
-              val clz = Class.forName(implName) // TODO improve to use class path or reflect
-              val ok = clz.getConstructors.head.getParameters.map(p => termName(p.getName)).toList.init
+              // TODO improve to use class path or reflect
+              val ok = dotty.tools.dotc.util.HostCompat.constructorParameterNames(implName).map(termName(_)).init
               allowVariableBindings(ok, args)
             catch case _: ClassNotFoundException => ()
         args.foreach(traverse)

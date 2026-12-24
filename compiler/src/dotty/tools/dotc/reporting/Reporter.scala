@@ -47,7 +47,7 @@ object Reporter {
       def loop(): Unit = reader.read match {
         case 'a' | 'A' =>
           new Throwable().printStackTrace(writer)
-          System.exit(1)
+          dotty.tools.dotc.util.HostCompat.exit(1)
         case 's' | 'S' =>
           new Throwable().printStackTrace(writer)
           writer.println()

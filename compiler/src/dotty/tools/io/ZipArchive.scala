@@ -9,7 +9,6 @@ import java.io.{FilterInputStream, IOException, InputStream, OutputStream}
 import java.net.URL
 import java.nio.file.Files
 import java.util.zip.{ZipEntry, ZipFile}
-import java.util.jar.JarFile
 import scala.collection.mutable
 
 /** An abstraction for zip files and streams.  Everything is written the way
@@ -99,7 +98,7 @@ private[io] abstract class ZipArchive(override val jpath: JPath) extends Abstrac
 private[io] final class FileZipArchive(jpath: JPath, release: String) extends ZipArchive(jpath) {
   private def openZipFile(): ZipFile = try {
     if file.nn.getName.endsWith(".jar") then
-      new JarFile(file, true, ZipFile.OPEN_READ, if release == "" then Runtime.version() else Runtime.Version.parse(release))
+      dotty.tools.dotc.util.HostCompat.openMultiReleaseJar(file.nn, release)
     else
       new ZipFile(file)
   } catch {

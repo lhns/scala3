@@ -69,7 +69,7 @@ trait CliCommand:
 
     val ss = settings.allSettings.filter(p).toList.sortBy(_.name)
     val formatter = Columnator("", "", maxField = 30)
-    val fresh = ContextBase().initialCtx.fresh.setSettings(summon[SettingsState])
+    val fresh = dotty.tools.dotc.util.HostCompat.newContextBase().initialCtx.fresh.setSettings(summon[SettingsState])
     var msg = ss.map(help)
     if showArgFileMsg then
       msg = msg :+ ("@<file>", "A text file containing compiler arguments (options and source files).")

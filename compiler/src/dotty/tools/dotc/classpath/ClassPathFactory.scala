@@ -67,7 +67,7 @@ class ClassPathFactory(precomputedSourcePackages: Option[LogicalPackage] = None)
     yield dir
 
     val expanded =
-      if scala.util.Properties.propOrFalse("scala.expandjavacp") then
+      if dotty.tools.dotc.config.Properties.propOrFalse("scala.expandjavacp") then
         for
           file <- files
           a <- expandManifestPath(file.path)
@@ -90,7 +90,7 @@ class ClassPathFactory(precomputedSourcePackages: Option[LogicalPackage] = None)
     def specToURL(spec: String, basedir: Directory): Option[URL] =
       try
         val uri = new URI(spec)
-        if uri.isAbsolute then Some(uri.toURL)
+        if uri.isAbsolute then Some(dotty.tools.dotc.util.HostCompat.toURL(uri))
         else Some(basedir.resolve(Path(spec)).toURL)
       catch
         case _: MalformedURLException | _: URISyntaxException => None

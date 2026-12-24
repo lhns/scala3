@@ -13,7 +13,7 @@ object ScalaSettingsProperties:
     (minTargetVersion to maxTargetVersion).toList.map(_.toString)
 
   def supportedReleaseVersions: List[String] =
-    val jdkVersion = Runtime.version().feature()
+    val jdkVersion = dotty.tools.dotc.util.HostCompat.runtimeJavaFeatureVersion
     val maxVersion = Math.min(jdkVersion, maxTargetVersion)
     (minReleaseVersion to maxVersion).toList.map(_.toString)
 

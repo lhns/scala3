@@ -102,7 +102,7 @@ trait JFileDirectoryLookup[FileEntryType] extends DirectoryLookup[FileEntryType]
 
 object JrtClassPath {
   import java.nio.file.*, java.net.URI, scala.util.Properties
-  def apply(release: Option[String]): Option[ClassPath] =
+  def apply(release: Option[String]): Option[ClassPath] = dotty.tools.dotc.util.HostCompat.ifHasJrt:
     // Longer term we'd like an official API for this in the JDK
     // Discussion: http://mail.openjdk.java.net/pipermail/compiler-dev/2018-March/thread.html#11738
     release match

@@ -98,7 +98,7 @@ class Driver {
         Positioned.init
         if !ctx.settings.Yreporter.isDefault && ctx.settings.Yreporter.value != "help" then
           try
-            Class.forName(ctx.settings.Yreporter.value).getDeclaredConstructor().newInstance() match
+            dotty.tools.dotc.util.HostCompat.newInstance(ctx.settings.Yreporter.value) match
               case userReporter: Reporter =>
                 ictx.setReporter(userReporter)
               case badReporter =>

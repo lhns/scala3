@@ -63,7 +63,7 @@ class Path private[io] (val jpath: JPath) {
   def toAbsolute: Path = if (isAbsolute) this else new Path(jpath.toAbsolutePath)
   def toCanonical: Path = normalize.toAbsolute
   def toURI: URI = jpath.toUri()
-  def toURL: URL = toURI.toURL()
+  def toURL: URL = dotty.tools.dotc.util.HostCompat.toURL(toURI)
 
   /** Creates a new Path with the specified path appended.  Assumes
    *  the type of the new component implies the type of the result.

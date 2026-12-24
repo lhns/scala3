@@ -187,7 +187,7 @@ trait AbstractExtractDependenciesCollector(rec: DependencyRecorder) extends tpd.
   // as it was added later to the zinc.apiinfo DependencyContext enum
   // e.g. pre 1.10.x sbt would throw java.lang.NoSuchFieldError errors here
   lazy val allowsDependencyByMacroExpansion =
-    classOf[DependencyContext].getFields().exists(_.getName() == "DependencyByMacroExpansion")
+    util.HostCompat.zincHasDependencyByMacroExpansion
 
   private def addMacroDependency(trees: List[Tree])(using Context): Unit =
     if (allowsDependencyByMacroExpansion) {

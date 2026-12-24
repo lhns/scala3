@@ -495,7 +495,7 @@ class MegaPhase(val miniPhases: Array[MiniPhase]) extends Phase {
   // Initialization code
 
   /** Class#getDeclaredMethods is slow, so we cache its output */
-  private val clsMethodsCache = new java.util.IdentityHashMap[Class[?], Array[java.lang.reflect.Method | Null]]
+  private val clsMethodsCache = new java.util.IdentityHashMap[Class[?], Array[String]]
 
   /** Does `phase` contain a redefinition of method `name`?
    *  (which is a method of MiniPhase)
@@ -506,10 +506,10 @@ class MegaPhase(val miniPhases: Array[MiniPhase]) extends Phase {
       else {
         var clsMethods = clsMethodsCache.get(cls)
         if (clsMethods == null) {
-          clsMethods = cls.getDeclaredMethods
+          clsMethods = dotty.tools.dotc.util.HostCompat.declaredMethodNames(cls)
           clsMethodsCache.put(cls, clsMethods)
         }
-        clsMethods.nn.exists(_.nn.getName == name) ||
+        clsMethods.nn.contains(name) ||
         hasRedefinedMethod(cls.getSuperclass.nn)
       }
     hasRedefinedMethod(phase.getClass)

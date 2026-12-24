@@ -305,7 +305,7 @@ class JSCodeGen()(using genCtx: Context) {
        * without argument, which is not deterministic.
        */
       def caseInsensitiveNameOf(classDef: js.ClassDef): String =
-        classDef.name.name.nameString.toLowerCase(java.util.Locale.ENGLISH)
+        dotty.tools.dotc.util.HostCompat.toLowerCaseEnglish(classDef.name.name.nameString)
 
       val generatedCaseInsensitiveNames =
         generatedClasses.map(caseInsensitiveNameOf).toSet
