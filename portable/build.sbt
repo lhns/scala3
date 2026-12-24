@@ -5,9 +5,15 @@ import org.scalajs.linker.interface.{CheckedBehavior, ModuleKind}
 // from the repo's own sources, cross-compiled to JVM / Scala.js / Scala Native.
 // Source selection mirrors scalino's build/selfhost/gen-file-list.sh.
 
-ThisBuild / scalaVersion := "3.10.0"
+// The version of this checkout's compiler sources and of the published compiler that builds them
+// (test/fetch-jars.sh reads it from here). The Scala.js and Scala Native versions are the sbt plugins'.
+val dotcVersion = "3.10.0"
+
+ThisBuild / scalaVersion := dotcVersion
 ThisBuild / organization := "org.scala-lang.portable"
-ThisBuild / version := "3.10.0-portable"
+ThisBuild / version := s"$dotcVersion-portable"
+
+val SourceDeps = config("sourcedeps").hide
 
 val repoRoot = file("..").getCanonicalFile
 val vendorDir = file(".").getCanonicalFile
@@ -31,13 +37,11 @@ def keepSource(f: File): Boolean = {
 
 // The contents of dotc's compiler.properties (same keys as the published scala3-compiler jar).
 val compilerProperties = Seq(
-  "version.number" -> "3.10.0",
-  "maven.version.number" -> "3.10.0",
+  "version.number" -> dotcVersion,
+  "maven.version.number" -> dotcVersion,
   "git.hash" -> "portable",
   "copyright.string" -> "Copyright 2002-2026, LAMP/EPFL"
 )
-
-val SourceDeps = config("sourcedeps").hide
 
 val genMiniPhaseOverrides = taskKey[File]("Generate the MiniPhase override table from compilerJVM's classes")
 
@@ -53,7 +57,7 @@ lazy val tools = project.in(file("tools"))
 lazy val javalibNode = project.in(file("javalib-node"))
   .enablePlugins(ScalaJSPlugin)
   .settings(
-    scalacOptions ++= Seq("-language:implicitConversions", "-Wconf:any:silent")
+    scalacOptions ++= Seq("-language:implicitConversions", "-deprecation")
   )
 
 lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
@@ -92,6 +96,18 @@ lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       }
       files
     }.taskValue,
+    // referenced by nir's Versions.scala; scala-native generates it with sbt-buildinfo
+    Compile / sourceGenerators += Def.task {
+      val out = (Compile / sourceManaged).value / "ScalaNativeBuildInfo.scala"
+      IO.write(out,
+        s"""package scala.scalanative.nir
+           |object ScalaNativeBuildInfo {
+           |  val version: String = "$nativeVersion"
+           |  val scalaVersion: String = "$dotcVersion"
+           |}
+           |""".stripMargin)
+      Seq(out)
+    }.taskValue,
     // dotc reads its version from a `compiler.properties` classpath resource, which Scala.js lacks and
     // Scala Native would need --embed-resources for. Instead, generate dotty.tools.dotc.config.Properties
     // from the repo's own source with the resource lookup replaced by these constants.
@@ -114,7 +130,12 @@ lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     // (scalino also passes -Yretain-trees for its NIR build; not needed to compile.)
     scalacOptions ++= Seq(
       "-Yexplicit-nulls", "-language:unsafeNulls", "-language:implicitConversions",
-      "-Wconf:any:silent"
+      // Warnings are shown for this build's own sources (portable/, HostCompat) and silenced for
+      // vendored, generated and imported compiler sources, which are kept close to their origin.
+      "-Wconf:src=/portable/vendor/.*:silent",
+      "-Wconf:src=/src_managed/.*:silent",
+      "-Wconf:src=/(tasty|interfaces)/src/.*:silent",
+      "-Wconf:src=/compiler/src/(?!dotty/tools/dotc/util/HostCompat).*:silent"
     ),
     libraryDependencies ++= Seq(
       // the REPL prints values with pprint (scalino patch 0052)
@@ -164,6 +185,8 @@ lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       "org.scala-js" % "scalajs-java-securerandom_sjs1_2.13" % "1.0.0"
     ),
     scalaJSUseMainModuleInitializer := true,
+    // a path without the Scala version in it, for js/launcher/dotc.js
+    Compile / fastLinkJS / scalaJSLinkerOutputDirectory := baseDirectory.value / "target/fastopt",
     Compile / mainClass := Some("dotty.tools.portable.PortableDotcMain"),
     scalaJSLinkerConfig ~= {
       _.withModuleKind(ModuleKind.CommonJSModule)

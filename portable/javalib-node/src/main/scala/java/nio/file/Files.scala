@@ -78,14 +78,14 @@ object Files:
     val out = newOutputStream(path, options)
     try out.write(bytes) finally out.close()
     path
-  def createDirectory(dir: Path, attrs: Array[FileAttribute[_]]): Path =
+  def createDirectory(dir: Path, attrs: Array[FileAttribute[?]]): Path =
     if Fs.exists(s(dir)) then throw new FileAlreadyExistsException(s(dir))
     Fs.mkdir(s(dir)); dir
-  def createDirectories(dir: Path, attrs: Array[FileAttribute[_]]): Path =
+  def createDirectories(dir: Path, attrs: Array[FileAttribute[?]]): Path =
     if Fs.isDirectory(s(dir)) then dir
     else if Fs.exists(s(dir)) then throw new FileAlreadyExistsException(s(dir))
     else { Fs.mkdirs(s(dir)); dir }
-  def createFile(path: Path, attrs: Array[FileAttribute[_]]): Path =
+  def createFile(path: Path, attrs: Array[FileAttribute[?]]): Path =
     if Fs.exists(s(path)) then throw new FileAlreadyExistsException(s(path))
     Fs.writeFile(s(path), Array.emptyByteArray, append = false); path
   def delete(path: Path): Unit = Fs.delete(s(path))

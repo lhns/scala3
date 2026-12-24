@@ -9,7 +9,7 @@ trait BaseStream[T, S <: BaseStream[T, S]] extends AutoCloseable:
 /** Eager, array-backed stream: just enough for `Files.list/walk/lines` consumers. */
 trait Stream[T] extends BaseStream[T, Stream[T]]:
   def toArray[A <: AnyRef](generator: IntFunction[Array[A]]): Array[A]
-  def forEach(action: Consumer[_ >: T]): Unit
+  def forEach(action: Consumer[? >: T]): Unit
 
 private[java] object NodeStreams:
   def of[T](items: Seq[T]): Stream[T] = new Stream[T]:
@@ -23,5 +23,5 @@ private[java] object NodeStreams:
       var i = 0
       items.foreach { x => a(i) = x.asInstanceOf[A]; i += 1 }
       a
-    def forEach(action: Consumer[_ >: T]): Unit = items.foreach(action.accept(_))
+    def forEach(action: Consumer[? >: T]): Unit = items.foreach(action.accept(_))
     def close(): Unit = ()
