@@ -15,7 +15,7 @@
 #   scalino-same-run  macros used in their own compilation run (scalino's same-run fixtures and
 #              examples/interpreter-regressions): the published compiler cannot compile these, so the
 #              reference is the golden hashes (below)
-#   pos        every file in fixtures/pos (a sample of tests/pos), compiled one by one; js target only
+#   pos        the tests/pos files listed in pos-sample.txt, compiled one by one; js target only
 #   load       basic, semantics, macro and three pos files, each compiled 4 times at the same time (PAR_N): the
 #              outputs must equal the reference and each other
 # The reference of every unit but `neg` is its golden file test/golden/<target>/<unit>.md5 (output hashes of the JVM build
@@ -42,6 +42,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PORTABLE="$(cd "$HERE/.." && pwd)"
 FIX="$HERE/fixtures"
+POS="$(cd "$PORTABLE/../tests/pos" && pwd)"
+POS_SAMPLE="$(tr -d '\r' < "$HERE/pos-sample.txt")"
 JARS="$PORTABLE/target/jars"
 : "${DOTC:?set DOTC to the dotc launcher command}"
 REF_JAVA="${REF_JAVA:-java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8}"
@@ -58,7 +60,7 @@ cpof() { local out="" l; while IFS= read -r l; do [[ -n "$l" ]] && out+="${out:+
 REF_CP="$(cpof "$JARS/ref-compiler.cp")"
 NSC="$(native "$(head -1 "$JARS/nscplugin.cp")")"
 JB="$(native "$JARS/java.base.jar")"
-FIXHASH="$(cd "$FIX" && find . -type f | LC_ALL=C sort | xargs cat | md5sum | cut -c1-8)"
+FIXHASH="$({ (cd "$FIX" && find . -type f | LC_ALL=C sort | xargs cat); (cd "$POS" && cat $POS_SAMPLE); } | md5sum | cut -c1-8)"
 REFDIR="$PORTABLE/target/ref-$FIXHASH"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 
@@ -94,7 +96,7 @@ samelog() { diff -q <(tr -d '\015' < "$1") <(tr -d '\015' < "$2") >/dev/null; }
 build_case() {
   local launcher="$1" t="$2" v="$3" dir="$4" root="$5" one="${6:-}" extra="" xcp="" rc=0 n files
   [[ -f "$dir/flags" ]] && extra="$(tr -d '\r' < "$dir/flags")"
-  if ls "$dir"/*_1.scala >/dev/null 2>&1; then
+  if [[ -z "$one" ]] && ls "$dir"/*_1.scala >/dev/null 2>&1; then
     extra="-Yretain-trees $extra"
     for n in 1 2 3 4; do
       files=$(cd "$dir" && ls *_$n.scala 2>/dev/null) || break
@@ -124,7 +126,7 @@ GOLD="$HERE/golden"
 # check_unit <target> <unit name> <kind: plain|neg|golden> <deterministic 0|1> <srcdir> [file]
 check_unit() {
   local t="$1" u="$2" kind="$3" det="$4" dir="$5" one="${6:-}" ref="$REFDIR/$1/$2" i rc n l
-  local want=0 gold="$GOLD/$1/$2.md5" exp="$WORK/$1-$2.exp" why=published
+  local want=0 gold="$GOLD/$1/$2.md5" exp="$WORK/$1-$2.exp"
   [[ $kind == neg ]] && want=1
   if [[ -f "$dir/xfail" ]]; then # known gap: must fail with the recorded message (the unit is then not compared)
     build_case "$DOTC" "$t" ours "$dir" "$WORK/$t/$u-x" $one; rc=$?
@@ -148,7 +150,6 @@ check_unit() {
   fi
   if [[ $kind != neg ]]; then
     sed -E 's/^([0-9a-f]+) [ *]/\1  /' "$gold" > "$exp" 2>/dev/null || { report fail "$t/$u" "no golden file $gold (run with GOLDEN=write on the JVM build)"; return; }
-    why="the JVM build's golden hashes"
   else
     published_ref "$t" "$u" "$dir" "$want" "$one" || { report fail "$t/$u" "reference compile exited $rc (wanted $want), see $ref/s*.log"; return; }
   fi
@@ -176,19 +177,13 @@ check_unit() {
     done
     return
   fi
-  [[ $why == published ]] && hashes "$ref" > "$exp"
   n=$(wc -l < "$exp")
   [[ $n -gt 0 ]] || { report fail "$t/$u" "reference produced no files"; return; }
   if hashes "$WORK/$t/${u}1" | diff -q - "$exp" >/dev/null; then
-    report ok "$t/$u" "$n files identical to $([[ $why == published ]] && echo "the published compiler's" || echo "$why")"
+    report ok "$t/$u" "$n files identical to the JVM build's golden hashes"
   else
-    report fail "$t/$u" "output differs from $why (< ours, > reference):"
+    report fail "$t/$u" "output differs from the JVM build's golden hashes (< ours, > reference):"
     diff <(hashes "$WORK/$t/${u}1") "$exp" | head -20
-  fi
-  if [[ $why == published ]]; then # warnings and other compiler output must match too
-    for l in "$ref"/s*.log; do
-      samelog "$l" "$WORK/$t/${u}1/$(basename "$l")" || { report fail "$t/$u" "compiler output differs (< ours, > reference):"; diff <(tr -d '\015' < "$WORK/$t/${u}1/$(basename "$l")") <(tr -d '\015' < "$l") | head -10; }
-    done
   fi
   if [[ $det == 1 ]]; then
     local same=1
@@ -231,16 +226,16 @@ for t in $TARGETS; do
         # a few units compiled PAR_N (default 4) times at the same time: the outputs must not depend on timing
         for f in basic semantics macro pos-i7056 pos-i1444 pos-t3880; do
           case $f in
-            pos-*) PAR=${PAR_N:-4} check_unit "$t" "$f" plain 1 "$FIX/pos" "${f#pos-}.scala" ;;
+            pos-*) PAR=${PAR_N:-4} check_unit "$t" "$f" plain 1 "$POS" "${f#pos-}.scala" ;;
             *) PAR=${PAR_N:-4} check_unit "$t" "$f" plain 1 "$FIX/$f" ;;
           esac
         done ;;
       pos)
         [[ $t == js ]] || continue
         before=$npass; total=0
-        for f in "$FIX"/pos/*.scala; do
+        for f in $POS_SAMPLE; do
           [[ $POS_MAX -gt 0 && $total -ge $POS_MAX ]] && break
-          total=$((total+1)); QUIET=1 check_unit "$t" "pos-$(basename "$f" .scala)" plain 0 "$FIX/pos" "$(basename "$f")"
+          total=$((total+1)); QUIET=1 check_unit "$t" "pos-${f%.scala}" plain 0 "$POS" "$f"
         done
         echo "[$t/pos] $((npass-before)) of $total sampled tests/pos files pass" ;;
     esac

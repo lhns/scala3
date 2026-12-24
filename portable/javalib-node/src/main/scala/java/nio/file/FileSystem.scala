@@ -26,7 +26,7 @@ object FileSystems:
   def getFileSystem(uri: URI): FileSystem =
     if uri.getScheme == "file" then Default
     else throw new FileSystemNotFoundException("Provider \"" + uri.getScheme + "\" not installed")
-  def newFileSystem(uri: URI, env: java.util.Map[String, _]): FileSystem =
+  def newFileSystem(uri: URI, env: java.util.Map[String, ?]): FileSystem =
     throw new UnsupportedOperationException("not supported on Scala.js: zip file systems (" + uri + ")")
   def newFileSystem(path: Path, loader: ClassLoader): FileSystem =
     throw new UnsupportedOperationException("not supported on Scala.js: zip file systems (" + path + ")")

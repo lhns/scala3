@@ -11,7 +11,7 @@ const { Worker, isMainThread } = require('worker_threads');
 const path = require('path');
 
 const mainJs = process.env.DOTC_MAIN ||
-  path.join(__dirname, '..', 'target', 'scala-3.10.0', 'compiler-fastopt', 'main.js');
+  path.join(__dirname, '..', 'target', 'fastopt', 'main.js');
 
 if (isMainThread) {
   const stackSizeMb = parseInt(process.env.DOTC_STACK_MB || '256', 10);

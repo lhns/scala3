@@ -5,7 +5,7 @@ import scala.scalajs.js
 import scala.scalajs.js.typedarray.*
 
 /** Node entry point: `node compiler.js <dotc args>`. Bypasses `dotc.Main`, which starts a
- *  big-stack thread (a JS gap, see docs/js-link-inventory.md). */
+ *  big-stack thread, which Scala.js cannot do. */
 object PortableDotcMain:
   /** Bytes straight to a Node stream. Scala.js's `System.out`/`err` print `char`s with `console.log`, but
    *  dotc's reporter wraps them (`PrintWriter(Console.err)`) and so hands them UTF-8 bytes, which the

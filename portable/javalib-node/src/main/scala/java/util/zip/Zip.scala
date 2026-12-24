@@ -82,6 +82,8 @@ private[java] final class ZipArchiveBytes(bytes: Array[Byte]):
       case ZipEntry.DEFLATED => Fs.inflateRaw(data)
       case m => throw new ZipException("unsupported compression method " + m)
 
+  // the deprecated constructor takes local time, as the DOS format does, and Scala.js has no GregorianCalendar
+  @scala.annotation.nowarn("cat=deprecation")
   private def dosToMillis(date: Int, time: Int): Long =
     new Date(((date >> 9) & 0x7f) + 80, ((date >> 5) & 0xf) - 1, date & 0x1f,
       (time >> 11) & 0x1f, (time >> 5) & 0x3f, (time & 0x1f) * 2).getTime
@@ -96,7 +98,7 @@ class ZipFile(file: File) extends Closeable:
 
   def getName(): String = file.getPath()
   def size(): Int = archive.entries.length
-  def entries(): Enumeration[_ <: ZipEntry] =
+  def entries(): Enumeration[? <: ZipEntry] =
     val it = archive.entries.iterator
     new Enumeration[ZipEntry]:
       def hasMoreElements(): Boolean = it.hasNext

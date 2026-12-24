@@ -23,7 +23,11 @@ get() { # <group path> <artifact> <version>: print the jar's path, downloading i
   echo "$f"
 }
 
-S=3.10.0; SN=0.5.13; SNL="$S+$SN"; SJS=1.22.0; ASM=9.10.1
+# the versions are the build's (build.sbt, project/plugins.sbt)
+S=$(sed -n 's/^val dotcVersion = "\([^"]*\)".*/\1/p' "$HERE/../build.sbt")
+plugin() { sed -n "s/.*\"$1\" *% *\"\([^\"]*\)\".*/\1/p" "$HERE/../project/plugins.sbt"; }
+SN=$(plugin sbt-scala-native); SJS=$(plugin sbt-scalajs); SNL="$S+$SN"; ASM=9.10.1
+[[ -n "$S" && -n "$SN" && -n "$SJS" ]] || { echo "cannot read the versions from build.sbt / plugins.sbt" >&2; exit 1; }
 
 {
   get org/scala-lang scala3-compiler_3 $S
