@@ -35,9 +35,10 @@ class PlainFile(givenPath: Path) extends AbstractFile {
   override def output: OutputStream = givenPath.toFile.outputStream()
   override def toURL: Option[URL] = Some(jpath.toUri.toURL)
 
-  override def hashCode(): Int = System.identityHashCode(path)
+  // By value, not by identity of interned strings: Scala Native's `String#intern` returns its receiver.
+  override def hashCode(): Int = path.hashCode()
   override def equals(that: Any): Boolean = that match {
-    case x: PlainFile => path `eq` x.path
+    case x: PlainFile => path == x.path
     case _            => false
   }
 

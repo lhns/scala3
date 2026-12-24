@@ -40,6 +40,13 @@ class AbstractFileTest {
     assert(doubly.exists && !doubly.isDirectory) // /tmp/link/bar/link/doubly
     assert(dir.subdirectoryNamed("link").exists)
   }
+  @Test def plainFilesAreEqualByPath(): Unit = {
+    def file(path: String) = new PlainFile(Path(path))
+    assert(file("some/file") == file("some/./file"))
+    assert(file("some/file").hashCode == file("some/./file").hashCode)
+    assert(file("some/file") != file("some/other"))
+  }
+
   @Test def t6450(): Unit =
     try Directory.inTempDirectory(exerciseSymbolicLinks)
     catch { case _: UnsupportedOperationException => () }
