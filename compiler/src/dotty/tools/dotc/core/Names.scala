@@ -393,6 +393,10 @@ object Names {
 
     type ThisName = TypeName
 
+    // not the identity hash code: hash-ordered member sets would then differ between runs (the JVM's identity hashes
+    // depend on thread timing); this one follows the name table's interning order, which is deterministic
+    override def hashCode: Int = toTermName.hashCode * 31 + 1
+
     override def isTypeName: Boolean = true
     override def isTermName: Boolean = false
     override def toTypeName: TypeName = this
@@ -431,6 +435,15 @@ object Names {
    */
   final case class DerivedName(override val underlying: TermName, override val info: NameInfo)
   extends TermName {
+
+    // see TypeName.hashCode. Not `info.hashCode`, which mixes in the kind's identity hash; the number
+    // or qualifier keeps `x$1`, `x$2`, ... apart.
+    override def hashCode: Int =
+      val infoHash = info match
+        case info: NumberedInfo => info.num
+        case info: QualifiedInfo => info.name.hashCode
+        case _ => 0
+      (underlying.hashCode * 31 + info.kind.tag) * 31 + infoHash
 
     override def asSimpleName: Nothing = throw new UnsupportedOperationException(s"$debugString is not a simple name")
 
