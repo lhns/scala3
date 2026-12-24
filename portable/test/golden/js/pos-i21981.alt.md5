@@ -1,0 +1,11 @@
+685bff86577c18ab357d3aa099e685e9  ./s1/Functor1.sjsir
+2ee96620423168b9ad7cf96409024c35  ./s1/Functor1.tasty
+9682d2687800f366b54ed22cf51d8aaf  ./s1/Functor2.sjsir
+3940135a275173c14ca17c061435fcdf  ./s1/Functor2.tasty
+dedd81e2ad00b65266a77ebaf99a2e85  ./s1/Ops.sjsir
+ff501f5e1f2373d47b2ff0596129a108  ./s1/Ops.tasty
+a4e1a6691ca2dc635c3319984135e8d7  ./s1/Ref.sjsir
+56784e5d111af2a09f74b67d26db69e9  ./s1/Ref.tasty
+2542aee1efa32fb340653952542cb505  ./s1/Test$given_Functor2_J.sjsir
+c5913540d0d32185593437baccbdaa8c  ./s1/Test.sjsir
+c23c2a5a9aeaa0b55a77e8282d43b9d4  ./s1/Test.tasty

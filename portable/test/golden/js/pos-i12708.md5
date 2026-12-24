@@ -1,0 +1,12 @@
+f3914df76f3fb346d1e6961cd68914a4  ./s1/AdditiveSemigroup.sjsir
+6e9cb82f5b8bbdd9f36853aaa5cd5ec2  ./s1/AdditiveSemigroup.tasty
+8cf9d113ef8443aa3f8ec3f8c9d5593e  ./s1/AdditiveSemigroupOps.sjsir
+0baac8c4d8b30453aa8c017b2b73f910  ./s1/AdditiveSemigroupOps.tasty
+c26ac9c5c770d831671e6a4fc055554a  ./s1/AdditiveSemigroupSyntax.sjsir
+ecc8879c9393854331f0edb52e7eeac7  ./s1/AdditiveSemigroupSyntax.tasty
+be21a71bf13c5634e848b63f103f425f  ./s1/App$.sjsir
+70a0c63f94335d81dc12c50e03ec4318  ./s1/App.sjsir
+7a46101746bc67d6125c3afe45c3e9fd  ./s1/App.tasty
+2e8a2098ba3252cd960a3c057de78e96  ./s1/syntax$.sjsir
+6f94194d2d2cc10f8e0c400905f7d131  ./s1/syntax$additiveSemigroup$.sjsir
+605594bda4d2f17b88e0eae1a2b92089  ./s1/syntax.tasty

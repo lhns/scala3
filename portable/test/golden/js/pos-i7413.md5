@@ -1,0 +1,15 @@
+13b38a1468bfa8096dab03ce7ca8da78  ./s1/Fixture.sjsir
+3d71be0fffb723470a2ece68d123f919  ./s1/Fixture.tasty
+2d9c50038f5b7178f7c80d4ff750b2b9  ./s1/Greeter.sjsir
+fcf43ef9e9cd3ec39300418e59340b11  ./s1/Greeter.tasty
+76f37835707d9dac5fa803b9580e58dc  ./s1/MyFixture$.sjsir
+731ab59e228cd2f5a265e5f14c2335ec  ./s1/MyFixture.sjsir
+022d40cc0c3eb35e7ae2dd1d9e6b3395  ./s1/MyFixture.tasty
+708dfe555e7e86cb8bb0e791807ac65e  ./s1/MyTest.sjsir
+6a47b6450a49150123ec093abdeecfe0  ./s1/MyTest.tasty
+f7743bb4f7204241995a56bfff3b0205  ./s1/Test1$.sjsir
+03c61e1b86fbf31d625e877ec56bd447  ./s1/Test1$conv$.sjsir
+4d428117ffb9a051004d710625d3a228  ./s1/Test1.sjsir
+13f823b3f55ac8be723e4ab5f9a403d4  ./s1/Test1.tasty
+d7ee7471742033d9ded1b173116382fd  ./s1/TestFramework.sjsir
+ceee6571910422c1b5a7e474402abe9c  ./s1/TestFramework.tasty

@@ -1,0 +1,9 @@
+53c2a7cd676c37fc85e37db4e060e5eb  ./s1/Test.sjsir
+4e418a043938404e6578aad2a58b8479  ./s1/Test.tasty
+2540577d291922d3e822f3d6a0185d40  ./s1/opaque$minusinline2$minustransparent$package$.sjsir
+6df63bef539fc18f09c843f48ed5acc2  ./s1/opaque$minusinline2$minustransparent$package.sjsir
+9a01b10253344cd6395d0efd91ded813  ./s1/opaque$minusinline2$minustransparent$package.tasty
+08065f129e2fd9219404efc43d4066cb  ./s1/refined$.sjsir
+41fe1d5d81569a6da8bf9d3841dd6bb1  ./s1/refined$Positive$.sjsir
+2a1e59d6159053d31770cee44eac2639  ./s1/refined$PositiveFactory.sjsir
+6b16ccfd526c03f0a9c8ae04be1b3e46  ./s1/refined.tasty

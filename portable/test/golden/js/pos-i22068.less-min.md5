@@ -1,0 +1,14 @@
+b7e293bbbd0f5a747b9abbfd3ba050ed  ./s1/A.sjsir
+11555dce85d8f7cd18115b0448348ddf  ./s1/A.tasty
+a74e0152c04807e68bac44be01b0bf23  ./s1/B.sjsir
+6c36094badc35705f07f5c15209eadd5  ./s1/B.tasty
+6f2447292bb0bc67cb6f545a52cfd4e7  ./s1/C.sjsir
+4e3f4e381a9fef4391475b6b1503d263  ./s1/C.tasty
+f7697bc74b5171d8fb78b60ade6d4710  ./s1/Test.sjsir
+77e18a8699b3ebb6978a40603e143cf1  ./s1/Test.tasty
+0b3a90c8f08d0c88bd0dac7ad32616a6  ./s1/foos$.sjsir
+96f63e4db1084894f1056f993ed52249  ./s1/foos$Tag$.sjsir
+f664101009604e39cccf4b98a212cbee  ./s1/foos$Tag$Set.sjsir
+5050b9af24a4d8733abf7df3a2fd63c0  ./s1/foos$Tag$Union$.sjsir
+d8a17ca221f98d3bb64626ed7fa45922  ./s1/foos$Tag$Union.sjsir
+8446c1526997b0b34dd2089a0efc06f7  ./s1/foos.tasty

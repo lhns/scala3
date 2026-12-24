@@ -1,0 +1,12 @@
+3791ca76f36a6ab6d5065fdd67e51691  ./s1/$hash$colon.sjsir
+11b582049f464144e9bd6a6fcda85f90  ./s1/$hash$colon.tasty
+6429c3946cf4812f29b948332a245dc9  ./s1/NonEmptyTupleK.sjsir
+4b2cd65495bb603e3d50509902c553d5  ./s1/NonEmptyTupleK.tasty
+7585dd5f97ae8be89fab6d66b8002329  ./s1/TupleK$.sjsir
+6a62bc7d479bf73054c56dd5fdd746b2  ./s1/TupleK.sjsir
+2c4bdfd64e54e80fa25fae8cddaee30f  ./s1/TupleK.tasty
+564fb9465c43986645222ab458a1dfa6  ./s1/TupleKOps.sjsir
+4d1038b7ecaf1e3385d6d97c6ff2a0f5  ./s1/TupleKOps.tasty
+afb7fa9c2fa86ea1cdae9ca2e119669b  ./s1/i11247$package$.sjsir
+1168078fc14309181bdfdc88b0c9f96e  ./s1/i11247$package$EmptyTupleK$.sjsir
+3fdd6450e9539fff25691b1c02db8a0a  ./s1/i11247$package.tasty
