@@ -56,13 +56,6 @@ object Completion:
     def warning(msg: String): Unit = System.err.println(s"[warning] $msg")
     def fine(msg: String): Unit = System.err.println(s"[fine] $msg")
 
-  /** Names that can be completions at all, whatever the prefix typed. One shared filter: see
-   *  `Completer.accessibleMembers`. */
-  private object completionNamesFilter extends NameFilter:
-    def apply(pre: Type, name: Name)(using Context): Boolean =
-      !name.isConstructorName && name.toTermName.info.kind == SimpleNameKind
-    def isStable = true
-
   def scopeContext(pos: SourcePosition, tpdPath: List[tpd.Tree], completionContext: Context)(using Context): CompletionResult =
     inContext(completionContext):
       val untpdPath = Interactive.resolveTypedOrUntypedPath(tpdPath, pos)
@@ -700,7 +693,7 @@ object Completion:
      */
     private def include(denot: SingleDenotation, nameInScope: Name)(using Context): Boolean =
       matches(nameInScope) &&
-      completionsFilter(nameInScope) &&
+      completionsFilter(NoType, nameInScope) &&
       (mode.is(Mode.Lazy) || isValidCompletionSymbol(denot.symbol, mode, isNew))
 
     private def extractRefinements(site: Type)(using Context): Seq[SingleDenotation] =
@@ -729,11 +722,7 @@ object Completion:
         catch
           case ex: TypeError =>
 
-      // The prefix match is applied per name rather than in the NameFilter: member names are
-      // cached per filter object in every class visited (classpath classes included, which live
-      // as long as the compiler), so a filter per completer kept each completer, and its whole
-      // scope map, alive: tens of MB per edit in a long presentation-compiler session.
-      val members = site.memberDenots(completionNamesFilter, (name, buf) => if matches(name) then appendMemberSyms(name, buf)).collect {
+      val members = site.memberDenots(completionsFilter, appendMemberSyms).collect {
         case mbr if include(mbr, mbr.name)
                     && (mode.is(Mode.Lazy) || mbr.symbol.isAccessibleFrom(site)) => mbr
       }
@@ -762,8 +751,10 @@ object Completion:
       Set.empty
 
     /** Filter for names that should appear when looking for completions. */
-    private def completionsFilter(name: Name)(using Context): Boolean =
-      completionNamesFilter(NoType, name) && matches(name)
+    private object completionsFilter extends NameFilter:
+      def apply(pre: Type, name: Name)(using Context): Boolean =
+        !name.isConstructorName && name.toTermName.info.kind == SimpleNameKind && matches(name)
+      def isStable = true
 
     extension (denotations: Seq[SingleDenotation])
       def groupByName(using Context): CompletionMap = denotations.groupBy(_.name)
