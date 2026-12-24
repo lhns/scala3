@@ -3,7 +3,6 @@ import org.scalajs.linker.interface.{CheckedBehavior, ModuleKind}
 
 // Sub-build, independent of scala3's main build: dotc (+ Scala Native's nscplugin, Scala.js IR)
 // from the repo's own sources, cross-compiled to JVM / Scala.js / Scala Native.
-// Source selection mirrors scalino's build/selfhost/gen-file-list.sh.
 
 // The version of this checkout's compiler sources and of the published compiler that builds them
 // (test/fetch-jars.sh reads it from here). The Scala.js and Scala Native versions are the sbt plugins'.
@@ -19,7 +18,7 @@ val repoRoot = file("..").getCanonicalFile
 val vendorDir = file(".").getCanonicalFile
 val miniPhaseTable = file("target/generated/MiniPhaseOverrides.scala").getAbsoluteFile
 
-// The exclusions of scalino gen-file-list.sh, applied to compiler/src.
+// The compiler/src files left out: what needs a JVM (backend.jvm, ...) or a library without a portable build.
 def keepSource(f: File): Boolean = {
   val p = f.getPath.replace(java.io.File.separatorChar, '/')
   val n = f.getName
@@ -130,7 +129,6 @@ lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       Seq(out)
     }.taskValue,
     // compiler/src is written for -Yexplicit-nulls; nscplugin, nir and the patches are not.
-    // (scalino also passes -Yretain-trees for its NIR build; not needed to compile.)
     scalacOptions ++= Seq(
       "-Yexplicit-nulls", "-language:unsafeNulls", "-language:implicitConversions",
       // Warnings are shown for this build's own sources (portable/, HostCompat) and silenced for
@@ -143,7 +141,7 @@ lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   )
   .jvmSettings(
     Compile / mainClass := Some("dotty.tools.dotc.Main"),
-    // Bootstrap: the first compile uses an empty table (like scalino's 02a); run
+    // Bootstrap: the first compile uses an empty table; run
     // `genMiniPhaseOverrides`, then compile again for the real one.
     Compile / sourceGenerators += Def.task {
       val out = (Compile / sourceManaged).value / "MiniPhaseOverrides.scala"
@@ -203,8 +201,8 @@ lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   )
   .nativeSettings(
     Compile / mainClass := Some("dotty.tools.dotc.Main"),
-    // Link settings (docker/build-native.sh sets the env vars). Debug links fastest; scalino ships
-    // release-size/release-fast. Multithreading: dotc's Pickler/Executor use threads.
+    // Link settings (docker/build-native.sh sets the env vars). Debug links fastest;
+    // release-fast/release-size are slower to link. Multithreading: dotc's Pickler/Executor use threads.
     nativeConfig ~= { c =>
       import scala.scalanative.build.{GC, Mode}
       val mode = sys.env.getOrElse("DOTC_NATIVE_MODE", "debug") match {

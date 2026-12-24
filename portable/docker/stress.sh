@@ -2,7 +2,7 @@
 # Stress test of the Scala Native dotc: compiles the macro fixture (test/fixtures/macro, two steps) N times
 # in the build container and records hangs (timeout), crashes and output differences between runs. Macro
 # expansion goes through HostCompat.runWithBigStack (single-thread Executor + Future.get), the thread
-# park/unpark path in which scalino found a Scala Native race.
+# park/unpark path, which is prone to Scala Native races.
 # Run from a host Git Bash after build-native.sh:   portable/docker/stress.sh [N=100] [binary=dotc-native-debug]
 #   TIMEOUT=300   seconds before a compile counts as hung
 #   CPUSET=0      docker --cpuset-cpus (e.g. one CPU, to change thread interleavings); TAG=-1cpu suffix for the result files

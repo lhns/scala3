@@ -86,9 +86,7 @@ object MacroAnnotations:
 
   /** Interpret the code `new annot(..).transform(using <Quotes(ctx)>)(<tree>, <companion>)`
    *
-   *  The annotation class is run by this toolchain's own tree interpreter (no
-   *  reflection: `Method#invoke` doesn't exist in a closed-world AOT binary),
-   *  exactly like ordinary inline/quote macros.
+   *  The annotation class is run by the tree interpreter, like ordinary macros.
    */
   private def callMacro(interpreter: Interpreter, tree: MemberDef, companion: Option[MemberDef], annot: Annotation)
                        (using Context): (List[MemberDef], Option[MemberDef]) =

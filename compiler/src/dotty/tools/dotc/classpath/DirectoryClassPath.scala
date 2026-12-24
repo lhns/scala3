@@ -101,13 +101,8 @@ trait JFileDirectoryLookup[FileEntryType] extends DirectoryLookup[FileEntryType]
 }
 
 object JrtClassPath {
-  // Always `None` on this toolchain: the `jrt:/` virtual filesystem this whole object is built
-  // around doesn't exist without a real JDK install (see docs/findings.md's "Blocker 1" -- the
-  // `-javabootclasspath`/extracted `java.base.jar` workaround bypasses this entirely), and
-  // `Runtime.version()` needs a real JVM too (no Scala Native port, confirmed absent from
-  // `vendor/scala-native`'s `java.lang.Runtime`). `PathResolver.scala`'s own caller comment
-  // already documents this as one of several classpath sources tried "if available" -- `None`
-  // is exactly the already-intended fallback here, not a behavior change.
+  // Always `None`: there is no `jrt:/` filesystem or `Runtime.version()` without a
+  // JVM; the JDK's classes come from `-javabootclasspath` instead.
   def apply(release: Option[String]): Option[ClassPath] = None
   end apply
 }

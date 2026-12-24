@@ -22,37 +22,11 @@ trait Plugins {
    *  test for same-named phases or other problems that are
    *  filtered from the final list of plugins.
    */
-  // Dynamic `-Xplugin:<jar>` loading (`Plugin.loadAllFrom`, routing through
-  // `Plugin.load`/`instantiate`/`loaderFor` -- real reflection and
-  // `ClassLoader#loadClass`/`URLClassLoader`) is unsupported by this
-  // toolchain: a self-hosted, closed-world AOT build has no classloader
-  // and no reflection registry at all, so a plugin must be baked into the
-  // same build as dotc itself, not loaded by name at runtime (see
-  // docs/findings.md, "Blocker 2"). Unlike a real dotc build, which still
-  // goes through `Class.forName` for a build-time-registered class, this
-  // returns a hardcoded, statically constructed instance directly -- no
-  // jar scanning, no `plugin.properties` parsing, no classloader
-  // involved, no `Class.forName` lookup of any kind. Only one plugin is
-  // baked in: scala-native's own `nscplugin` (`ScalaNativePlugin`,
-  // `-Xplugin-require:scalanative`'s target) -- this toolchain's own
-  // one-plugin-baked-in design.
-  //
-  // Still gated on `-Xplugin-require:scalanative` actually being passed,
-  // same as real dotc gates dynamic plugin loading on `-Xplugin`: some
-  // `Context`s built by this same binary run a deliberately-reduced,
-  // non-batch phase list that never reaches the phases nscplugin's own
-  // phases declare `runsAfter`/`runsBefore` against (e.g.
-  // `InteractiveCompiler`'s frontend-only `Parser/TyperPhase/SetRootTree/
-  // CookComments`, used by `scalino-lsp`'s presentation-compiler driver --
-  // no `PostTyper` phase at all). Unconditionally returning the plugin
-  // regardless of that flag made `Plugins.schedule` try to resolve
-  // `PrepNativeInterop.runsAfter = Set(transform.PostTyper.name)` against a
-  // phase plan with no such phase, crashing every `InteractiveDriver`
-  // construction with `NoSuchElementException: key not found: posttyper`
-  // (and, downstream, `DottyLanguageServer.configFor`'s `drivers.keys.head`
-  // fallback throwing on the resulting empty `myDrivers` map for every
-  // request). Checking `ctx.settings.require.value` restores real dotc's
-  // opt-in gating while keeping the no-jar-scanning simplification.
+  // No `-Xplugin` loading: without a JVM there is no class loading, so the one
+  // plugin, Scala Native's `nscplugin`, is built in and constructed directly.
+  // It is still gated on `-Xplugin-require:scalanative`: its phases are ordered
+  // against `PostTyper`, which frontend-only phase plans (`InteractiveCompiler`)
+  // do not have, so scheduling it there would fail.
   protected def loadRoughPluginsList(using Context): List[Plugin] =
     if ctx.settings.require.value.contains("scalanative") then
       List(new scala.scalanative.nscplugin.ScalaNativePlugin())

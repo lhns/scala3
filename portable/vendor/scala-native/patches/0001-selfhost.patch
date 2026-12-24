@@ -1,4 +1,4 @@
-From scalino (https://github.com/lolgab/scalino) patches/scala-native-0001-selfhost.patch, only the hunks for the vendored directories.
+Imported (scala-native-0001-selfhost.patch, see portable/README.md, Origin): only the hunks for the vendored directories.
 
 diff --git a/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/GenNIR.scala b/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/GenNIR.scala
 index 86664bc..69174a0 100644
@@ -9,10 +9,10 @@ index 86664bc..69174a0 100644
  
    override val runsAfter = Set(transform.MoveStatics.name)
 -  override val runsBefore = Set(backend.jvm.GenBCode.name)
-+  // `backend.jvm.GenBCode` is excluded from this self-hosted build entirely (its
-+  // `org.scala-lang.modules:scala-asm` dependency has no Scala Native cross-build --
-+  // see docs/findings.md's "frontend-only smoke test"/self-hosting milestone scoping),
-+  // so there is no such phase to ever run before.
++  // `backend.jvm.GenBCode` is not part of this build: its
++  // `org.scala-lang.modules:scala-asm` dependency has no
++  // Scala Native build.
++  // So there is no such phase to run before.
 +  override val runsBefore = Set.empty[String]
  
    override def run(using Context): Unit = {
@@ -71,7 +71,7 @@ index 265ae8e..cd960b3 100644
    val Inlines = dotty.tools.dotc.inlines.Inlines
    val SymUtils = dotty.tools.dotc.core.Symbols
 -  val SymbolExtensions = dotty.tools.backend.jvm.SymbolUtils.symExtensions
-+  // Self-hosted dotc has no backend.jvm: its own copy of the same extensions (patches/scala3-0006).
++  // Self-hosted dotc has no backend.jvm: its own copy of the same extensions.
 +  val SymbolExtensions = dotty.tools.dotc.core.SymExtensions.symExtensions
  
    type ScalaPrimitives = dotty.tools.backend.ScalaPrimitives

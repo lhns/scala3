@@ -13,10 +13,10 @@ class GenNIR(settings: GenNIR.Settings) extends PluginPhase {
   val phaseName = GenNIR.name
 
   override val runsAfter = Set(transform.MoveStatics.name)
-  // `backend.jvm.GenBCode` is excluded from this self-hosted build entirely (its
-  // `org.scala-lang.modules:scala-asm` dependency has no Scala Native cross-build --
-  // see docs/findings.md's "frontend-only smoke test"/self-hosting milestone scoping),
-  // so there is no such phase to ever run before.
+  // `backend.jvm.GenBCode` is not part of this build: its
+  // `org.scala-lang.modules:scala-asm` dependency has no
+  // Scala Native build.
+  // So there is no such phase to run before.
   override val runsBefore = Set.empty[String]
 
   override def run(using Context): Unit = {

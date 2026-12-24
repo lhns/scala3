@@ -31,68 +31,31 @@ import dotty.tools.dotc.core.CyclicReference
 
 /** Tree interpreter for metaprogramming constructs.
  *
- *  ==own-implementation tasty-interpreter==
+ *  Upstream dotc evaluates a macro implementation by loading its classfile and
+ *  invoking it reflectively. This compiler cannot load classes that were not part
+ *  of its build (there is no JVM to rely on), so it instead interprets the
+ *  callee's typed tree (`Symbol.defTree`), recursing through the macro's call
+ *  graph. Two escape hatches, neither reflective:
  *
- *  Upstream dotc evaluates the macro implementation's OWN logic by reflectively
- *  loading its already-compiled classfile and letting the JVM execute the real
- *  bytecode (`interpretedStaticMethodCall`/`interpretNew`/`loadModule` below used
- *  `classLoader.loadClass(...)` + `java.lang.reflect.Method.invoke`). Tree-walking
- *  here was only ever used to evaluate the small expressions that become that
- *  reflective call's *arguments* (nested quotes, literals, named-arg desugaring).
+ *   - primitive and stdlib intrinsics (arithmetic, String, StringContext,
+ *     collections) written in Scala below, and
+ *   - the `scala.quoted`/`Quotes` API: `QuotesImpl` and friends are linked into
+ *     the compiler, so they are called directly (see `interpretQuotesApi`).
  *
- *  A JVM-free compiler can't do that: this toolchain is closed-world and cannot
- *  load a class that wasn't part of the build, and a user's macro implementation
- *  is, by definition, unknown until this very compilation run. So this version
- *  removes the reflective bottom-out entirely and instead *recursively
- *  interprets* the callee's own body from its typed tree (`Symbol.defTree`),
- *  walking arbitrarily deep into the macro's own call graph, with two kinds of
- *  escape hatch that involve no reflection:
- *
- *   - a small set of primitive/stdlib intrinsics (arithmetic, String,
- *     StringContext, collections) implemented natively in Scala below, and
- *   - the `scala.quoted`/`Quotes` API surface, which needs no reimplementation
- *     at all: since `QuotesImpl` and friends are ordinary classes statically
- *     linked into this very compiler binary, we just call them directly as
- *     normal, statically-typed Scala method calls (see `interpretQuotesApi`).
- *
- *  ==Cross-module bodies (macro impl in a separately-compiled dependency)==
- *  `Symbol.defTree` is only populated for symbols whose definition tree was
- *  "retained" (see `Symbol.retainsDefTree`). The `-Yretain-trees` flag this
- *  compiler is run with turns that on unconditionally -- and, it turns out,
- *  that applies just as much to a symbol lazily unpickled *from a dependency's
- *  .tasty* during THIS run as to same-run code: TASTy always pickles full
- *  method bodies (not just signatures), and with `-Yretain-trees` active,
- *  whatever gets unpickled this run keeps its tree attached regardless of
- *  which compilation originally produced it. Concretely: a macro compiled in
- *  one `dotc` invocation and used from a second one -- the normal
- *  separate-compilation shape real macros use -- interprets exactly like a
- *  same-run macro would, AS LONG AS BOTH invocations pass `-Yretain-trees`
- *  (the second one needs it to retain what it unpickles from the first's
- *  output just as much as the first needs it for its own definitions).
- *  Verified against `interpreter/test-fixtures/{i4515,i4515b,inline-varargs-1,
- *  tasty-getfile,i10863}`, all originally separate-compilation
- *  (`Macro_1.scala`/`Test_2.scala`-style) tests from upstream's own suite.
+ *  ==Macros from a dependency==
+ *  Bodies are only available for trees that are retained (`-Yretain-trees`). That
+ *  also covers symbols unpickled from a dependency's TASTy, so a separately
+ *  compiled macro works as long as both compilations pass the flag.
  *
  *  ==Known gaps==
- *  - Quote-TYPE patterns of any shape (`case '[t] =>`, `case '[List[t]] =>`,
- *    `case '[h *: tl] =>`, bounded `type t <: AnyVal`, ...) are supported: see
- *    `matchStructuralTypePattern` (subtype check with the pattern's type
- *    variables as GADT constraints, as `QuoteMatcher` does in stock dotc).
- *    Expr quote patterns (`case '{ ... } =>`, see `matchQuoteBody`/
- *    `matchQuoteBodyTree`, including lambda-shaped bodies) and general
- *    `UnApply` (case-class deconstruction, via either a curated extractor or
- *    the `callUserDefDef` fallback) are covered too. An unsupported pattern
- *    shape raises a clear `StopInterpretation`, never a silent wrong answer.
- *  - The `scala.quoted`/`Quotes` API surface is covered by hand as specific
- *    cases get exercised (see `interpretQuotesApi`), not exhaustively --
- *    expect to add more as more macro shapes are tried.
- *  - `Tree#show` (used for `.show` on a `TypeTree`/`Term`) is dotc's own
- *    default pretty-printer, not byte-for-byte identical to the specific
- *    `Printer[Tree]` real macros get by default (`reflect.Printer.TreeCode`)
- *    -- interpretation is correct, but rendered strings can differ in detail
- *    (see `interpreter/test-fixtures/i10863`, which resolves the right type
- *    but prints `List` instead of the expected fully-applied type-lambda
- *    signature).
+ *  - Quote type patterns are matched by subtype check with the pattern variables
+ *    as GADT constraints (`matchStructuralTypePattern`), Expr quote patterns by
+ *    `matchQuoteBody`/`matchQuoteBodyTree`, extractors by a curated list or
+ *    `callUserDefDef`. An unsupported shape raises `StopInterpretation` rather
+ *    than answering wrongly.
+ *  - The `Quotes` API is covered case by case, not exhaustively.
+ *  - `Tree#show` is dotc's default printer, not `Printer.TreeCode`, so rendered
+ *    strings can differ (e.g. `List` for an applied type lambda).
  */
 class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
 
@@ -106,11 +69,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
   import Interpreter.*
   import tpd.*
 
-  // The `AbstractFileClassLoader` REPL-session branch upstream is dropped: the REPL module
-  // isn't part of this reduced source set at all (see docs/findings.md's "frontend-only smoke
-  // test" scoping), and `AbstractFileClassLoader`'s `ClassLoader#defineClass` needs a real JVM,
-  // unsupported by this toolchain the same way `-Yreporter`'s `getConstructor` is (see
-  // Driver.scala).
+  // No REPL class-loader branch: `AbstractFileClassLoader` needs `ClassLoader#defineClass`,
+  // which needs a JVM.
   val classLoader = classLoader0
 
   /** Local variable environment. Values are either raw host objects (for
@@ -378,16 +338,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
             case ModuleValue(mcls) =>
               val rv = interpretTree(rhs)
               moduleVars((mcls, name.toString)) = rv; interpretUnit()
-            // The write-side counterpart of `reflectiveFieldRead`: a REAL
-            // host object's own uncurated method body mutating its OWN
-            // private state (e.g. `ArrayBuffer#update`'s real
-            // `mutationCount = mutationCount + 1` bookkeeping, reached
-            // through cats-parse's own `DropRightIterator`, itself reached
-            // through http4s's `uri"..."` literal macro) -- there's no
-            // `.fields` map on a real object to write into, so without this
-            // the assignment just crashes as an "unexpected tree". Write
-            // the REAL field via reflection instead, when the receiver
-            // actually has one.
+            // A private field of a real host object: writing it needs reflection, so this
+            // always fails (see `reflectiveFieldWrite`).
             case recv if reflectiveFieldWrite(recv, lhs.symbol, interpretTree(rhs)) => interpretUnit()
             case _ => unexpectedTree(tree)
         // `fieldOfObject = ...` written unqualified inside the object's own body.
@@ -419,30 +371,12 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
         val callOwner = defStack.headOption.getOrElse(fnSym)
         return interpretTree(dotty.tools.dotc.inlines.Inlines.inlineCall(tree)(using ctx.withOwner(callOwner)))
       val rawArgs = if args.isEmpty then Nil else if args.tail.isEmpty then args.head else args.flatten
-      // `Call`'s own extractor discards any `TypeApply` type arguments
-      // (`Call0`'s `case TypeApply(Call0(fn, argss), _) => Some((fn, argss))`)
-      // -- walk the ORIGINAL tree (before that extraction) to recover them,
-      // threaded through to `callUserDefDef` below so it can bind the
-      // callee's own type-parameter symbols in `env`, the same way term
-      // params already are. Needed for any polymorphic macro helper whose
-      // OWN body later constructs a quote referencing its type parameter
-      // directly (not through a `given Type[T]` value, which already
-      // worked via `quotedTypeGivenValue`) -- e.g. `Predef.valueOf[T]`
-      // inside upickle's derivation macro, which otherwise leaks the
-      // unsubstituted `T` symbol into the spliced-in code and fails later
-      // with "No singleton value available for T".
-      // `callTypeArgs` reads the type arguments as WRITTEN at this call
-      // site -- for a forwarding call (e.g. an `inline$foo` wrapper
-      // calling the real `foo[T0, T](...)` using ITS OWN, already-bound,
-      // type-parameter symbols as the syntax), that's a `TypeRef` to the
-      // CALLER's type param, not yet the concrete type -- resolve it
-      // through the current `env`'s own type bindings first (same
-      // substitution `Splicer.scala`'s `TreeTypeMap` step applies when
-      // constructing a quote), so what gets bound for the callee is
-      // always the fully-concrete type, however many forwarding hops away
-      // from the original call site with real type arguments.
-      // Scanning the whole env for type bindings is O(env size): only do it for
-      // a call that actually has type arguments to resolve.
+      // The `Call` extractor drops `TypeApply` arguments: recover them from the original
+      // tree so `callUserDefDef` can bind the callee's type parameters. Without that, a
+      // quote naming a type parameter (e.g. `Predef.valueOf[T]`) keeps the raw symbol.
+      // A forwarding call writes its caller's type parameters, so resolve them through
+      // `env`'s own type bindings first. Scanning `env` is O(env size): only when there
+      // are type arguments.
       val rawTypeArgs = callTypeArgs(tree)
       val typeArgs =
         if rawTypeArgs.isEmpty then Nil
@@ -475,39 +409,16 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
         // `Object`s" story as ordinary `.asInstanceOf`.
         interpretTree(fn.qualifier)
       else if fn.name == nme.isInstanceOf_ then
-        // Previously always `true` ("best effort: we don't retain the type
-        // argument through the `Call` extractor") -- but `typeArgs` above
-        // (recovered from the ORIGINAL tree for exactly this kind of case,
-        // see its own doc comment) already carries it, this just wasn't
-        // wired up. An always-true `isInstanceOf` silently breaks any real
-        // runtime type dispatch built on it -- e.g. cats-parse's own
-        // `Parser.oneOf0`, which fast-paths via
-        // `ps.forall(_.isInstanceOf[Parser[_]])` before treating `ps` as a
-        // `List[Parser[A]]`; with this stubbed true, a `Parser0`-only
-        // element (e.g. `Pure`, from `Parser.unit`) sailed through into
-        // that `Parser`-typed fast path and later reached `Parser.Impl
-        // .unmap` (which, unlike `unmap0`, has no case for `Pure`) -- a
-        // spurious `MatchError` several calls downstream, reached through
-        // http4s's `uri"..."` literal macro (which validates the literal
-        // via cats-parse's real parser-simplification machinery at macro-
-        // expansion time). Reuses `matchesRuntimeType`'s real ancestry
-        // check -- same logic already relied on for typed pattern tests
-        // (`case x: Foo => ...`), just invoked here as a plain boolean
-        // instead of driving a match.
+        // Must really check ancestry: library code dispatches on `isInstanceOf`
+        // (cats-parse's `Parser.oneOf0`), and answering `true` sends values down branches
+        // that cannot handle them.
         val v = interpretTree(fn.qualifier)
         typeArgs.headOption match
           case Some(t) => Boolean.box(matchesRuntimeType(v, t))
           case None => Boolean.box(true) // no recovered type arg -- best effort
-      // `&&`/`||` on `Boolean` are call-by-name on their right operand
-      // (real signature: `def &&(that: => Boolean): Boolean`) specifically
-      // so short-circuiting can skip it -- unlike every OTHER primitive op
-      // below, evaluating it unconditionally isn't just wasted work, it can
-      // outright crash: a guard like `x.isInstanceOf[Foo] && x.asInstanceOf
-      // [Foo].bar` (or the equivalent compiler-generated shape behind a
-      // `for case pat <- xs if guard` type-test) relies on the right side
-      // never running once the left is already false. Must special-case
-      // ahead of the generic `isPrimitiveOp` dispatch below, which hands
-      // `evalNonErased` no `fn` and so always evaluates eagerly.
+      // `&&`/`||` take their right operand by name: it may only be valid when the left
+      // allows it (`x.isInstanceOf[Foo] && x.asInstanceOf[Foo].bar`), so handle them
+      // before the generic primitive-op path, which evaluates eagerly.
       else if (fn.name == nme.ZAND || fn.name == nme.ZOR) && isPrimitiveOp(fnSym, fn.qualifier.tpe) && rawArgs.size == 1 then
         val lhs = asBoolean(interpretTree(fn.qualifier))
         if fn.name == nme.ZAND then Boolean.box(lhs && asBoolean(interpretTree(rawArgs.head)))
@@ -593,24 +504,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
         val v = env(fnSym)
         if rawArgs.isEmpty then v
         else
-          // Apply one *param-list group* at a time (`args: List[List[Tree]]`,
-          // still in scope from the outer `Call(fn, args)` match), not
-          // `rawArgs` (`args.flatten`, which loses the grouping). Folding
-          // over the FLATTENED list one arg at a time via `applyFn1` alone
-          // is only correct if every original param list had exactly one
-          // arg (true currying) -- but a real, common shape here is
-          // `Quotes ?=> (A, B) => C` (e.g. jsoniter-scala's own `writeVal`/
-          // `readVal` helper params), whose SECOND param list carries TWO
-          // args at once. Folding that flattened would call `applyFn1` on
-          // the already-real `Function2` result of the first (correct,
-          // one-arg) application with just ONE of its two args, crashing
-          // with "not a callable single-argument function" (confirmed via
-          // `SCALINO_INTERP_DEBUG=1`: the value was a real `Function2`, not
-          // `Function1`). Applying each ORIGINAL group as one call, with
-          // the group's own arity, avoids that.
-          // Each group's own type arguments (`f(using q)[t](a)`, `f` returning a polymorphic
-          // function value) are what a polymorphic closure binds its type parameters to (see
-          // `closureDef` below).
+          // Apply one parameter-list group at a time: folding over the flattened `rawArgs`
+          // is wrong for a group with several parameters (`Quotes ?=> (A, B) => C`).
+          // Each group's type arguments (`f(using q)[t](a)`) are what a polymorphic closure
+          // binds its type parameters to (see `closureDef` below).
           val groupTargs = fnGroupTypeArgs(tree)
           val perGroup = if groupTargs.size == args.size then groupTargs else args.map(_ => Nil)
           args.lazyZip(perGroup).foldLeft(v) { case (acc, (argGroup, targs)) =>
@@ -1000,20 +897,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
             pat.srcPos)
       bindings match
         case (b: Bind) :: Nil if body.symbol == b.symbol && isUnboundedTypeVar(b.symbol) =>
-          // Normalize to a raw `Type` before binding: `scrutinee` can be
-          // EITHER a bare `Type` (e.g. from `TypeRepr.of[X]`) or a
-          // `TypeImpl` wrapper (`TypeReprMethods.asType`'s own return
-          // value, `new TypeImpl(tpd.TypeTree(t), scope)`) depending on
-          // which code path produced it -- "the same value either way" is
-          // only true once unwrapped. Binding the wrapper unmodified used
-          // to leave this pattern variable invisible to Splicer.scala's own
-          // `env.iterator.collect { case (sym, tp: Type) => ... }` (a
-          // `TypeImpl` isn't a `Type`), so a quote later built inside this
-          // case's body (e.g. `'{ $lhs.asInstanceOf[t] }`) never got `t`
-          // substituted for the concrete type, leaking the raw, unbound
-          // pattern variable into the final spliced-in tree -- surfacing
-          // downstream as a type mismatch against the wrong (unconstrained)
-          // type.
+          // `scrutinee` may be a bare `Type` or a `TypeImpl` wrapper. Bind the unwrapped
+          // type: Splicer only substitutes `env` entries that are `Type`s.
           Some(env.updated(b.symbol, rawScrutType))
         case _ =>
           // With the type variables already bound replaced (`'[type lr; ParamConcat.Aux[l, r, lr]]`
@@ -1666,31 +1551,13 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
         case sel @ TypeApply(Select(qual, _), _) => regexReceiver(sel, qual)
         case sel @ Select(qual, _) => regexReceiver(sel, qual)
         case _ => None
-      // Generic fallback for a user-defined `unapply`/`unapplySeq` that
-      // ISN'T one of the well-known extractors curated above: interpret its
-      // own retained body the same way any other macro helper method is
-      // interpreted (`callUserDefDef`, the same call this UnApply's own
-      // enclosing macro body itself is dispatched through), instead of
-      // needing a hardcoded case per extractor name. Needed by macro
-      // libraries that deconstruct their own tree shapes via custom
-      // (often private) extractor objects rather than the well-known
-      // `quotes.reflect`/stdlib ones above -- e.g. utest's own
-      // `TestBuilder.Stats`/`Test`/`TestMethod`/`IsTest` (`scli test`, see
-      // docs/findings.md). Returns one element per `patterns` slot the same
-      // way the curated extractors above do, so it plugs into the exact
-      // same size-matching/varargs logic below unchanged: a real arity>1
-      // `unapply` returns its bindings as a `TupleN` (a `Product`), a
-      // real arity-1 `unapply` returns the single bound value directly
-      // (whether or not that value itself happens to also be a `Product`).
-      // Peels `fun` down to its base `Select(qual, "unapply")`, collecting
-      // every argument list applied along the way (in order). Needed
-      // because a CURRIED `unapply` (e.g. `def unapply(using Quotes)(tree:
-      // Tree): Option[...]`, the standard shape for a macro's own
-      // `quotes`-taking extractor object) makes `fun` itself
-      // `Apply(Select(qual, "unapply"), List(givenQuotesArg))`, not a bare
-      // `Select`/`TypeApply(Select(...), _)` -- the scrutinee than binds
-      // against the extractor's OWN LAST parameter list, applied
-      // implicitly by the pattern match itself, on top of these.
+      // Other `unapply`/`unapplySeq`s (e.g. a macro library's own extractor objects):
+      // interpret their body like any other method. Returns one element per `patterns`
+      // slot, as the curated extractors do: a `TupleN` for arity > 1, the value itself
+      // for arity 1.
+      // Peel `fun` down to `Select(qual, "unapply")`, collecting the argument lists: a
+      // curried `unapply(using Quotes)(tree)` makes `fun` an `Apply`. The pattern match
+      // itself applies the last parameter list to the scrutinee.
       def qualAndLeadingArgs(t: Tree): Option[(Tree, List[Tree])] = t match
         case Apply(inner, args) => qualAndLeadingArgs(inner).map((q, prev) => (q, prev ::: args))
         case TypeApply(inner, _) => qualAndLeadingArgs(inner)
@@ -1806,34 +1673,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
               }
             case _ => None
         }
-      // The curated extractors above are matched by bare simple name only
-      // (e.g. "Ident", meant for `quotes.reflect`'s own `Ident` tree type)
-      // -- a real, unrelated user case class can share that name (e.g.
-      // `cats.Eval`'s own private `case class Ident[A, B](ev: A <:< B)`,
-      // reached through http4s's `uri"..."` literal macro). Each curated
-      // handler is internally guarded by a real `isInstanceOf` check
-      // against the ACTUAL host type it targets, so invoking a
-      // name-matched-but-wrong-type handler safely yields `None` rather
-      // than a false positive -- but that must fall through to
-      // `genericUserUnapply` (the real case-class path) instead of ending
-      // the search right there: `curatedUnapply.orElse(genericUserUnapply)`
-      // at the "find a handler" level (the previous shape here) commits to
-      // whichever is found FIRST by name and never tries the other, even
-      // when invoking the first one fails -- THIS is that exact bug, not
-      // just a hypothetical: cats' own private `case class Ident[A, B]
-      // (ev: A <:< B)` (its `Eval` trampoline's continuation-stack ADT,
-      // unrelated to `quotes.reflect.Ident`) hits the curated "Ident" case
-      // above by bare name, whose own `case i: Ident @unchecked` correctly
-      // fails closed (`None`) for cats' instance -- but since that `None`
-      // came from INVOKING the found handler, not from failing to find one,
-      // `.orElse(genericUserUnapply(fun))` below never runs, and the whole
-      // `case Ident(ev) => ev(a)` pattern wrongly reports "doesn't match"
-      // for a value that structurally IS one, crashing with a `MatchError`
-      // several frames later (reached through http4s's `uri"..."` literal
-      // macro, via cats' `Eval#value` trampoline). Fixed by composing BOTH
-      // functions when both exist, trying the curated one first and
-      // falling back to the generic case-class path on ITS OWN `None` --
-      // not just when no curated handler exists at all by name.
+      // Curated extractors are matched by simple name, so an unrelated case class can
+      // share one (cats' `Eval.Ident`). The curated handler then yields `None`, which
+      // must fall through to `genericUserUnapply`: compose the two, don't just pick
+      // whichever handler exists.
       val curatedQualName: Option[String] = fun match
         case TypeApply(Select(qual, _), _) => Some(qual.symbol.name.toString.stripSuffix("$"))
         case Select(qual, _) => Some(qual.symbol.name.toString.stripSuffix("$"))
@@ -1842,20 +1685,11 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
         case TypeApply(Select(qual, _), _) => matchConcreteUnapply(qual) // e.g. generic `::.unapply[A]`
         case Select(qual, _) => matchConcreteUnapply(qual)
         case _ => None)
-      // Only "Ident" is composed with the generic case-class fallback below
-      // (not every curated name): composing ALL of them regressed several
-      // OTHER, previously-working macros (upickle enum derivation, ip4s's
-      // `port"..."`, several `derives ReadWriter` sites) when first tried
-      // broadly here -- `genericUserUnapply`'s own speculative "try this
-      // candidate's unapply regardless of the scrutinee's actual shape"
-      // strategy (see its own doc) isn't safe to run as a blanket fallback
-      // after EVERY curated handler's own `None`, only after the one
-      // specific name (`"Ident"`) actually known to collide between
-      // `quotes.reflect.Ident` and unrelated user/library case classes
-      // (see the curated "Ident" case's own doc above).
-      // `Exprs` too: its curated case only reads literals, and an element of another type
-      // (scalatest's `Error(...)`, read with its own `FromExpr[Error]`) needs the library's
-      // `Exprs.unapply`, which applies the macro's `FromExpr` to each element.
+      // Only names known to collide are composed with the generic fallback: running
+      // `genericUserUnapply` after every curated `None` is unsafe, as it tries the
+      // candidate's `unapply` whatever the scrutinee's shape.
+      // `Exprs` too: the curated case only reads literals; other elements need the
+      // library's `Exprs.unapply`, which applies the macro's `FromExpr` to each.
       val concreteUnapply: Option[Object => Option[List[Object]]] =
         if curatedQualName.contains("Ident") || curatedQualName.contains("Exprs") then
           (curatedUnapply, genericUserUnapply(fun)) match
@@ -1895,19 +1729,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
             // captured groups against exactly one pattern slot) means
             // "bind them all to that slot", not "no match".
             case Some(extracted) if patterns.size == 1 =>
-              // This slot's own declared type is `scala.<repeated>[...]`
-              // (a synthetic compiler marker for a varargs bind), NOT
-              // `Seq[...]` itself -- routing it through plain `matchPattern`
-              // would hit its general `Typed`/`matchesRuntimeType` case,
-              // which checks the extracted value's runtime ancestry against
-              // that marker type's own (unrelated) class and wrongly fails
-              // a match that should always succeed here. Observed via
-              // ip4s's own `Hostname.fromString`'s `case Pattern(_*) => ...`:
-              // the regex genuinely matched (real `unapplySeq` returned
-              // `Some(Nil)`), but the surrounding match still fell through
-              // to `case _ => None` because of this. Unwrap `Typed`/`Bind`
-              // directly instead: `_*` always matches (nothing to bind),
-              // `xs @ _*` binds the whole extracted list to `xs`.
+              // The slot's type is the `<repeated>` marker, which `matchesRuntimeType` would
+              // reject. Unwrap `Typed`/`Bind` here: `_*` always matches, `xs @ _*` binds the
+              // extracted list.
               def stripTyped(t: Tree): Tree = t match
                 case Typed(inner, _) => stripTyped(inner)
                 case _ => t
@@ -2019,23 +1843,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
             scrutTree.subst(scrutSyms, params.map(_.symbol)).changeNonLocalOwners(meth))
           matchPattern(subPat, new scala.quoted.runtime.impl.ExprImpl(lambda, scope), bindingSyms)
     case sp @ SplicePattern(subPat, _, _) =>
-      // A splice pattern's own type ascription (e.g. the `Encoder[h]` in
-      // `'{ $head: Encoder[h] }`) is NOT a separate `Typed` node anywhere in
-      // this tree -- it surfaces purely as `sp.tpe` itself (already
-      // "unwrapped" from `Expr[_]`, e.g. `Encoder[h]`/`Encoder[EmptyTuple]`/
-      // `Encoder[ht *: t]` for porcupine's `sql"..."` macro), confirmed by
-      // dumping the real retained tree (`SplicePattern` with no nested
-      // `Typed`, just `Bind(head, Ident(WILDCARD))`, but `sp.tpe` carrying
-      // the ascribed type). The previous implementation ignored `sp.tpe`
-      // entirely, so every case in a multi-case typed-splice match always
-      // took the FIRST alternative regardless of the scrutinee's real type
-      // (and never bound `h`) -- exactly why porcupine's `sql"..."` fold
-      // always took its base case and got stuck at a single-element tuple
-      // type no matter how many `?` placeholders the query actually had.
-      // Real macros use this to both type-test the scrutinee AND bind
-      // pattern type variables (`h`) to whatever concrete type made the
-      // test succeed -- `unifyPatternType` does that structurally, and `h`'s
-      // binding is later read back via `quotedTypeGivenValue`.
+      // A splice pattern's ascription (`'{ $head: Encoder[h] }`) is not a `Typed` node:
+      // it is `sp.tpe`, already unwrapped from `Expr[_]`. It both type-tests the
+      // scrutinee and binds pattern type variables (`h`, read back through
+      // `quotedTypeGivenValue`), which `unifyPatternType` does structurally.
       unifyPatternType(boundPatternType(sp.tpe, bindingSyms), scrutTree.tpe, bindingSyms).flatMap { solved =>
         matchPattern(subPat, new scala.quoted.runtime.impl.ExprImpl(scrutTree, scope), bindingSyms)(using solved.foldLeft(env)((e, kv) => e.updated(kv._1, kv._2)))
       }
@@ -2172,22 +1983,12 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
       }.toMap)
     }
 
-  /** Structurally unifies a splice pattern's type ascription (e.g. `Encoder[h]`,
-   *  `Encoder[EmptyTuple]`, `Encoder[ht *: t]`) against the scrutinee
-   *  expression's own real, statically-known type, solving for `bindingSyms`
-   *  (the enclosing quote pattern's type variables). Not general type
-   *  unification -- only what real macros actually need here: a
-   *  `TypeRef` directly naming a binding symbol always matches (binding it to
-   *  the whole scrutinee type), an `AppliedType` requires the same type
-   *  constructor (by `=:=`, real "is this the same type" -- see the `UnApply`
-   *  case above for why plain `==` isn't enough) and equal arity with each
-   *  argument unified pairwise, and anything else (a ground type, with no
-   *  binding symbols to solve for -- e.g. `EmptyTuple`'s own singleton type)
-   *  requires an exact `=:=` match against the scrutinee type. Returns the
-   *  solved bindings (a symbol can appear more than once across the whole
-   *  pattern -- e.g. repeated in a tuple -- so this returns the LAST
-   *  solution found for each, not cross-checked for consistency; not
-   *  currently needed by any pattern actually hit).
+  /** Unifies a splice pattern's type ascription with the scrutinee's static type,
+   *  solving for `bindingSyms` (the quote pattern's type variables). Only what
+   *  macros need: a `TypeRef` to a binding symbol takes the whole type; an
+   *  `AppliedType` needs the same constructor (`=:=`) and arity and unifies the
+   *  arguments pairwise; anything else must be `=:=`. A symbol occurring twice
+   *  gets its last solution, without a consistency check.
    */
   private def unifyPatternType(patType0: Type, scrutType0: Type, bindingSyms: Set[Symbol], topLevel: Boolean = true): Option[Map[Symbol, Type]] =
     val patType = patType0.dealias
@@ -2460,21 +2261,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
     else if cls == defn.UnitClass then interpretUnit()
     else null
 
-  /** Real-host-object reflective field access (`Class#getDeclaredField` and
-   *  friends, walking up through real superclasses, e.g. for `ArrayBuffer`'s
-   *  own `size0`/`mutationCount`) is unsupported on this toolchain: Scala
-   *  Native has no general reflection API, and even the *type*
-   *  `java.lang.reflect.Field` doesn't link without a real JVM behind it --
-   *  same posture as `-Yreporter`'s `getConstructor` (see Driver.scala).
-   *  Unlike GraalVM native-image (which at least has a per-build
-   *  registration escape hatch, worked around here historically by catching
-   *  its `MissingReflectionRegistrationError` by class name), there is no
-   *  registration mechanism to catch a failure from at all -- the call
-   *  simply can't be made. Both callers already document their own graceful
-   *  fallback ("no worse than before this existed") for when the field
-   *  can't be found this way, so this always taking that path is safe, just
-   *  strictly more conservative than the GraalVM build (which could
-   *  actually find registered fields at runtime).
+  /** Reading a host object's private field would need `java.lang.reflect.Field`,
+   *  which Scala Native and Scala.js lack. Callers have a fallback, so this always
+   *  answers "not found".
    */
   private def reflectiveFieldRead(receiver: Object, fn: Symbol)(using Context): Option[Object] = None
 
@@ -2665,20 +2454,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
     else if cls == defn.StringClass then v.isInstanceOf[String]
     else if cls == defn.ArrayClass then hostArrayTest(v, tpe)
     else
-      // For anything else, check real ancestry whenever `v`'s own concrete
-      // class is one we can actually name (an `InterpretedInstance`/etc,
-      // via the same lookup virtual dispatch already uses) -- otherwise
-      // fall back to the old lenient "true" (a wrong positive there only
-      // widens matching, doesn't crash). Skipping this for a nameable class
-      // is NOT safe: e.g. cats-parse's own `Parser0#unmap0`, matching
-      // `case p1: Parser[Any] => unmap(p1)`, wrongly took a `Not` value
-      // down that branch under the old always-true fallback -- `Not`
-      // extends `Parser0`, not the stricter `Parser`, and `unmap` (unlike
-      // `unmap0`) has no case for `Not` at all, so this surfaced as a
-      // spurious `MatchError` several calls downstream, reached through
-      // http4s's `uri"..."` literal macro (which validates the literal via
-      // cats-parse's real parser-simplification machinery at macro-
-      // expansion time).
+      // Check real ancestry whenever `v`'s class can be named; only otherwise assume a
+      // match. Always assuming one sends values into branches that cannot handle them
+      // (cats-parse's `case p1: Parser[Any]` given a `Parser0`).
       val actual = receiverConcreteClass(v)
       val result =
         if actual.exists && cls.exists && cls.isClass then
@@ -2858,8 +2636,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
         case _ => notInterpretable(fn)
     }
 
-  /** Library methods whose bodies need what scalino-dotc's own runtime lacks, answered on the host
-   *  with the same result.
+  /** Library methods whose bodies need something the compiler's own runtime lacks,
+   *  answered on the host with the same result.
    *
    *  - utest's `StringUtilHelpers.stripScalaCorePrefixes` (its `assert` macro shortens every traced
    *    value's type name with it): its regex starts with a negative lookbehind, `(?<!\.)`, which
@@ -2943,19 +2721,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
     else interpretCollectionFactory0(moduleClass, fn, args)
 
   private def interpretCollectionFactory0(moduleClass: Symbol, fn: Symbol, args: => List[Object])(using Env): Option[Object] =
-    // `Array.apply[T](xs: T*)(ct: ClassTag[T])` has a SECOND, implicit
-    // param list -- unlike `List`/`Vector`/`Seq`/`Set`/`Map#apply`, none of
-    // which take a `ClassTag` -- so its own `args` here is `[elemsSeq,
-    // classTagInstance]`, not just `[elemsSeq]`. The single-element-only
-    // match below used to miss this, falling through to `case other =>
-    // other` and returning the whole 2-element `args` list itself as
-    // `elems` -- silently building a bogus 2-element array out of the
-    // varargs Seq and the ClassTag instance instead of unwrapping the real
-    // (often much longer) varargs Seq as the leading element. Matched by
-    // jsoniter-scala-core's own `JsonWriter.escapedChars: Array[Byte]`, a
-    // 128-element `Array(...)` literal that came back as a bogus 2-element
-    // array, crashing an in-bounds `escapedChars(ch.toInt)` lookup with a
-    // real `ArrayIndexOutOfBoundsException` at runtime.
+    // Unlike `List#apply` & co, `Array.apply` also has a `ClassTag` parameter list, so
+    // `args` is `[elemsSeq, classTag]`: take the first, not the whole list.
     def elems: scala.collection.Seq[Object] = args match
       case (s: scala.collection.Seq[Object] @unchecked) :: Nil => s
       case (s: scala.collection.Seq[Object] @unchecked) :: _ => s
@@ -3372,16 +3139,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
     // non-class symbol in the wild (e.g. `interpretModuleAccess`'s
     // `ModuleValue(fn.owner)`, whenever `fn`'s owner isn't itself a
     // module/class), and `.asClass` throws a `ClassCastException` on
-    // anything that isn't (crashed a real run of examples/macro-hello).
+    // anything that isn't.
     // `staticDispatch` (set only for a `super.foo(...)` call site): `fn` is
     // ALREADY the statically-resolved non-overriding target dotc's typer
     // picked -- redoing virtual dispatch on the receiver's concrete class
     // here would just re-discover its own most-derived override, defeating
     // the entire purpose of `super` and, whenever that override's own body
-    // calls back into this same `super.foo(...)`, looping forever (a real
-    // crash seen via `List#partition`'s `super.partition(p)` re-resolving
-    // straight back to `List#partition` itself instead of `SeqOps`'s
-    // generic default).
+    // calls back into this same `super.foo(...)`, looping forever
+    // (`List#partition`'s `super.partition(p)`).
     val dispatchFn0 = if staticDispatch then fn else if concreteCls.exists && concreteCls.isClass then overridingOrSelf(fn, concreteCls.asClass) else fn
     // An abstract `def` implemented by a `val` of some superclass (`protected
     // def XMacroSettings` in `trait Definitions`, `protected val
@@ -3712,26 +3477,13 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
       case _ => receiverConcreteClass(value)
     val withOwner = env.updated(owner, value)
     if cls.exists && cls.isClass then
-      // Fill in gaps only -- never clobber a base-class key `env` already
-      // carries (from `callUserDefDef`'s `inst.outerEnv` base). A self-type
-      // alias (`self =>`) inside some trait `T`'s own method is recorded as
-      // an ordinary `This(T)` reference; a closure built *inside* that
-      // method (e.g. `Iterator#zipAll`'s `new AbstractIterator{...}`) can
-      // itself extend the very same `T` (`AbstractIterator extends
-      // Iterator`), so `T` ends up in *both* the anon class's own
-      // `baseClasses` *and* its captured `outerEnv` (holding the ORIGINAL
-      // `self` receiver, e.g. the iterator `zipAll` was called on) -- both
-      // legitimately keyed by the exact same `Symbol`, since it's the same
-      // trait referenced via two different lexical paths, not two symbols.
-      // Blindly overwriting here silently redirects `self.hasNext` back
-      // onto the anon instance itself, an infinite `hasNext`-calls-itself
-      // loop (a real crash observed via `View.ZipAll`'s `iterator`).
-      // `outerEnv`'s capture reflects the actually-intended lexical target,
-      // so it wins; this class's own identity only fills keys nothing
-      // outer already claimed.
+      // Only fill gaps, never overwrite a key `env` already has from `inst.outerEnv`.
+      // An anonymous class built inside a trait method can extend that same trait
+      // (`Iterator#zipAll`), so one `This` symbol stands for both the captured `self`
+      // and the new instance; the captured one is meant, or `self.hasNext` recurses.
       //
-      // Recorded lazily (`ThisEnv`) rather than as one entry per base class: the eager fold
-      // was an immutable-map update per base class on every interpreted call.
+      // Recorded lazily (`ThisEnv`), not as one entry per base class, which cost an
+      // immutable-map update per base class on every interpreted call.
       val withThis: Env = withOwner match
         case e: ThisEnv => new ThisEnv(e.m, (cls, value) :: e.thisBinds)
         case e => new ThisEnv(e, (cls, value) :: Nil)
@@ -3874,15 +3626,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
             case _ => Nil
       })
 
-  /** A handful of mutable stdlib collection classes constructed directly as
-   *  real host objects instead of via `interpretNew`'s tree-walking (their
-   *  own constructors/methods are library bytecode with no retained defTree
-   *  -- a genuine cross-module gap, not something any amount of interpreter
-   *  logic can recover, see docs/findings.md). Derivation macros commonly
-   *  keep memoization state in exactly this shape (e.g. jsoniter-scala's
-   *  `JsonCodecMaker`), so real objects here (paired with the `mutable.Map`
-   *  intrinsics in `interpretStdlibIntrinsic`) let that state actually work
-   *  instead of being an inert marker.
+  /** Mutable stdlib collections built as real host objects instead of through
+   *  `interpretNew`: their constructors have no retained tree. Macros keep memo
+   *  state in them, which the `mutable.Map` intrinsics in
+   *  `interpretStdlibIntrinsic` then serve.
    */
   private def newStdlibCollection(fn: Symbol, rawArgs: List[Tree])(using Env): Option[Object] =
     // `showFullName` elides the "scala." prefix depending on the current
@@ -4077,17 +3824,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
       case _ => None
 
   private def interpretNew(fn: Symbol, rawArgs: List[Tree], newType: Type = NoType)(using Env): Object =
-    // `new Array[T](len)`: `Array` is compiler-magic (erasure/the backend
-    // turns it into a real JVM `newarray`/`anewarray` instruction, never
-    // real bytecode with an actual constructor), so it has no retained
-    // constructor body for `interpretNewFromTree`'s generic path to find --
-    // which built an inert `InterpretedInstance` instead (observed via
-    // jsoniter-scala's own `Array#map`-built `reqMasks`, whose later
-    // `.update`/`.apply` calls on that fake "array" silently misbehaved
-    // instead of storing/reading real elements). Every element here is
-    // already a boxed `Object` uniformly, so a real `Array[Object]`
-    // (default-initialized to `null`, same as any reference-typed array)
-    // is the right runtime representation regardless of `T`.
+    // `new Array[T](len)` has no constructor body to interpret (the backend emits
+    // `newarray`). Elements are boxed anyway, so `Array[Object]` serves any `T`.
     if fn.owner == defn.ArrayClass then
       rawArgs.filterNot(_.isEmpty) match
         case len :: Nil =>
@@ -4238,25 +3976,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
         case _ => notInterpretable(fn)
     else resolveExternalDefTree(fn.owner.primaryConstructor) match
       case ddef: DefDef =>
-        // Build the instance by running the constructor body with a fresh
-        // field-store, then binding `this` to it for any later calls.
-        // Captures the *ambient* env at construction time so a non-static
-        // inner class's later method calls can still see its enclosing
-        // instance's `this` bindings (`bindThis` alone only covers real
-        // inheritance/mixin, not lexical outer-class nesting).
-        // A genuinely static class (top-level, or nested in an `object` --
-        // no outer instance pointer at the JVM level either) has no real
-        // lexically-enclosing `this` to capture at all: threading the full
-        // ambient env into it anyway (below) doesn't just do nothing, it
-        // actively leaks whatever unrelated `This` bindings happen to be
-        // live at ITS construction site (e.g. some other class's own
-        // ancestor-trait binding from a sibling computation) into this
-        // instance's outer/construction env, where `bindThis`'s "fill gaps
-        // only" fold then mistakes that leftover binding for this
-        // instance's own and never corrects it -- a real crash seen via
-        // `ArraySeq.ofRef` inheriting a stale `SeqOps.this` left over from
-        // an unrelated `List` computation. Only genuinely non-static
-        // (lexically instance-nested) classes get the ambient env.
+        // Run the constructor body with a fresh field store, then bind `this` to it.
+        // A non-static inner class also captures the ambient env, to see its enclosing
+        // instance's `this`. A static class must not: stray `This` bindings from the
+        // construction site would be taken for its own by `bindThis`'s gap filling.
         val outerEnv = bindClassTypeParams(if fn.owner.isStatic then emptyEnv else withOuterInstance(env, fn.owner, newType), fn.owner, newType)
         // An anonymous subclass (`new Dispatch[T] { ... }`, `Dispatch` an inner class of
         // trait `SingleDispatch`): the enclosing instance its PARENT needs
@@ -4299,50 +4022,18 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
             // `interpretBlock`.
             case Block(stats, expr) => interpretBlock(stats, expr, fn.owner, instance.fields)(using withParams)
             case other => interpretTree(other)(using withParams) // else: trivial constructor, nothing to run
-        // NOTE: a fix was attempted here for a superclass constructor call
-        // carrying its own real arguments (e.g. `new Eval.Defer[A](() =>
-        // a) {}`, whose `thunk` field's real value lives in the PARENT
-        // constructor call, in `Template.parents` -- `-Yretain-trees`
-        // doesn't put it in THIS class's own primary constructor body at
-        // all). It had to be reverted: searching every constructed
-        // object's enclosing top-level unit for a matching superclass call
-        // (`localSuperCtorCall`, since removed) turned out to run for far
-        // more constructions than intended -- essentially any `new
-        // SomeClass(...)` where `SomeClass` extends anything with its own
-        // constructor args, which is most of them -- and broke unrelated,
-        // previously-working macro derivations (observed: upickle's own
-        // `ReadWriter` derivation regressed to "Unexpected tree could not
-        // be interpreted: This(Ident(Exclusive))"). Left as a known gap
-        // rather than re-attempted broadly.
+        // Known gap: arguments of a named class's superclass constructor call live in
+        // `Template.parents`, not in this constructor's body. Searching for that call on
+        // every `new` was too broad (it broke derivations), so only the cases below do it.
         // Common case: a case class's constructor params double as fields.
         bound.foreach((p, v) => instance.fields.getOrElseUpdate(p.name.toString, v))
-        // `new Foo(args) { ... }` (anonymous-subclass instantiation, e.g.
-        // cats' own `Eval.defer`: `new Eval.Defer[A](() => a) {}`): desugars
-        // to a synthetic `$anon` class whose OWN primary constructor takes
-        // NO value params at all -- the real args (`() => a`, meant for
-        // `Defer`'s `thunk` field) live in the SUPERCLASS constructor call
-        // instead, in `$anon`'s own `Template.parents` (`-Yretain-trees`
-        // never puts them in `$anon`'s own trivial ctor body -- same gap
-        // `moduleSuperCtorCall` above works around for `object Foo extends
-        // Bar(args)`, reused here for a `$anon` class instead of a module
-        // class). Narrowly scoped to anonymous classes ONLY: a plain named
-        // class always has its own real ctor body already handling this
-        // correctly via `bound` above. A previous, broader attempt here (for
-        // *every* `new SomeClass(args)`, not just anonymous ones) regressed
-        // unrelated, already-working derivations (upickle's `ReadWriter`,
-        // see the reverted-fix note above) and was reverted; restricting to
-        // `isAnonymousClass` can't touch those, since a named class's
-        // instantiation never reaches this branch at all.
-        // Also a NAMED class with a superclass (anywhere up its superclass
-        // chain) exposing constructor-param fields (`class TransformerMacros(q:
-        // Quotes) extends PlatformBridge(q)`, `class PlatformBridge(q) extends
-        // MacroCommonsScala3(using q)`, `MacroCommonsScala3(using val quotes:
-        // Quotes)`): the ancestor's `quotes` accessor would otherwise read
-        // back `null`, as nothing ever runs the parent constructor calls.
-        // Gated on such a field actually existing (a plain parent whose ctor
-        // args are private/local is never read back, and is exactly the broad
-        // case that regressed upickle, see above), and `getOrElseUpdate`
-        // below never overrides a field already bound.
+        // `new Foo(args) { ... }` makes a `$anon` class whose constructor takes nothing:
+        // the arguments are in its superclass call in `Template.parents` (as for `object
+        // Foo extends Bar(args)`, see `moduleSuperCtorCall`).
+        // Also a named class with an ancestor exposing constructor-param fields (`class
+        // PlatformBridge(q: Quotes) extends MacroCommons(using q)`): nothing else runs the
+        // parent constructor calls, so the accessor would read `null`. Gated on such a
+        // field, and `getOrElseUpdate` below never overwrites a bound one.
         val ancestorExposesParamFields =
           !fn.owner.isAnonymousClass && fn.owner.isClass &&
             fn.owner.asClass.baseClasses.tail.exists { ps =>
@@ -4392,33 +4083,17 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
           bindSuperCtorFields(fn.owner, withParams, 0)
         instance
       case _ if rawArgs.forall(_.isEmpty) =>
-        // No retained constructor body and nothing to bind anyway (typeclass
-        // "evidence" instances like `new PrimitiveFromExpr[T]()`): the value
-        // itself is inert as far as our intrinsics are concerned (none of
-        // them inspect a FromExpr/ToExpr instance's identity, only the real
-        // Quotes/Expr values passed alongside it) -- see docs/findings.md.
+        // No constructor body and nothing to bind (typeclass evidence such as
+        // `new PrimitiveFromExpr[T]()`): no intrinsic looks at the instance, so a
+        // placeholder is enough.
         ModuleValue(fn.owner)
       case _ => notInterpretable(fn)
 
-  /** Finds the `Template` for class `target` inside `-Yretain-trees`'s
-   *  whole-compilation-unit `rootTree` (shared/cached per source file, not
-   *  per symbol -- `rootTree` on any symbol from the same file returns the
-   *  same tree, so callers must search it for the symbol they want).
+  /** Finds the `Template` of class `target` in a top-level class's `rootTree`
+   *  (shared per source file, so it has to be searched).
    *
-   *  Recurses into method/val bodies (`Block`s, `DefDef`/`ValDef` rhs'es),
-   *  not just nested class-body members -- needed to find `target` when
-   *  it's a synthetic anonymous class declared LOCALLY inside some
-   *  method's body (e.g. cats' own `Eval.defer`: `new Eval.Defer[A](() =>
-   *  a) {}` desugars to a local `final class $anon() extends
-   *  Eval.Defer[A](...) {}` inside `defer`'s own method body, not a
-   *  class-body member anywhere) -- the original, member-only traversal
-   *  here always returned `None` for those (confirmed via
-   *  `SCALINO_INTERP_DEBUG`: every anonymous-class super-ctor lookup came back
-   *  empty across a real macro-heavy test run). Anonymous-class callers
-   *  gate this by `isAnonymousClass` first (see `interpretNewFromTree`),
-   *  so this broader traversal only ever runs for that narrow case, not
-   *  for every construction (the previous, reverted broader fix here --
-   *  see `interpretNewFromTree`'s own note -- ran unconditionally instead).
+   *  Recurses into method and val bodies too, to find anonymous classes declared
+   *  locally (cats' `Eval.defer`: `new Eval.Defer[A](() => a) {}`).
    */
   private def findTemplate(tree: Tree, target: Symbol): Option[Template] = tree match
     case PackageDef(_, stats) => stats.iterator.map(findTemplate(_, target)).collectFirst { case Some(t) => t }
@@ -4452,18 +4127,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
    *  `defTree` for a class's template/parents, only for method/val bodies).
    *  `ClassSymbol#rootTree` is the one accessor that still exposes it.
    */
-  /** A parent that's a constructor call, possibly `Block`-wrapped (when its
-   *  args need helper locals computed first, e.g. an implicit conversion
-   *  applied to one of them -- jsoniter-scala's `CodecMakerConfig` default
-   *  instance has exactly this shape). Excludes a bare `java.lang.Object`
-   *  super call: essentially *every* class's `parents.head` is one (the
-   *  implicit default superclass whenever nothing else is extended, e.g.
-   *  `object View extends IterableFactory[View]`, whose only *class* parent
-   *  is `Object`), and it carries no data worth special-casing -- if it were
-   *  matched here, `moduleSuperCtorCall` would interpret it as the module's
-   *  own value, discarding the module's real identity for a bare `new
-   *  Object()` (observed: broke `View.from(...)` dispatch, since the
-   *  receiver silently became an empty `Object` instead of `ModuleValue(View)`).
+  /** A parent that is a constructor call, possibly `Block`-wrapped (helper locals
+   *  for its arguments). Excludes `java.lang.Object`: it carries no data, and
+   *  interpreting it as a module's value would replace the module with a bare
+   *  `new Object()`.
    */
   private def constructorCallParent(t: Tree)(using Context): Boolean = t match
     case Block(_, expr) => constructorCallParent(expr)
@@ -4479,19 +4146,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
     moduleSuperCtorCallCache.getOrElseUpdate(moduleClass, moduleSuperCtorCall0(moduleClass))
 
   private def moduleSuperCtorCall0(moduleClass: Symbol)(using Context): Option[Tree] =
-    // `ClassSymbol#rootTree` only ever returns a real tree for a TOP-LEVEL
-    // class (its own doc comment says so outright; a `TreeProvider` is only
-    // ever wired up for those during TASTy loading) -- for a synthetic LOCAL
-    // anonymous class (declared inside some method body, e.g. cats' own
-    // `Eval.defer`: `new Eval.Defer[A](() => a) {}`) it's unconditionally
-    // `EmptyTree`, confirmed via `SCALINO_INTERP_DEBUG` (every anonymous-class
-    // lookup came back `root.isEmpty=true`, so `findTemplate` never even
-    // got a tree to search). `topLevelClass` walks up to the nearest real
-    // top-level class/module (here, `object Eval`) instead, whose OWN
-    // `rootTree` genuinely is populated -- `findTemplate`'s own `Block`/
-    // `ValOrDefDef` recursion (see its doc) then finds the local class's
-    // `TypeDef` inside that. A no-op for the original module-class use case
-    // (already top-level, so `topLevelClass` returns the same symbol).
+    // `rootTree` is only set for top-level classes; a local anonymous class gets
+    // `EmptyTree`. Search the top-level class's tree: `findTemplate` recurses down to
+    // the local class.
     val root = moduleClass.topLevelClass.asClass.rootTree
     if root.isEmpty then None
     else
@@ -4672,24 +4329,12 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
   /** A `List[Tree]` argument of a reflect API call, as a real list of trees (see `asObjectList`). */
   private def treeList(v: Object): List[Tree] = asObjectList(v).asInstanceOf[List[Tree]]
 
-  /** Materializes anything that behaves like a collection into a real host
-   *  `Seq[Object]` -- needed wherever downstream code (ours, e.g.
-   *  `IterableFactory#from`, or interpreted library code) structurally
-   *  needs one. Real host `Seq`/`Option` and a `::`/`Nil` chain built by
-   *  interpretation (`asObjectList`'s own cases) are immediate; anything
-   *  else is assumed to be an `InterpretedInstance` for a lazy view built
-   *  by interpreting real stdlib source (e.g. `View.Collect`/`View.ZipAll`,
-   *  from `.collect`/`.zipAll` -- observed via upickle's own derivation
-   *  macro and porcupine's `sql"..."` respectively): drained via its own
-   *  real `iterator`/`hasNext`/`next` methods, called through this same
-   *  interpreter (real retained source, just not something host Scala can
-   *  iterate directly since the receiver isn't a real collection object).
-   *  This whole method exists as a workaround for call sites (like
-   *  `IterableFactory#from`, see `interpretCollectionFactory`) where `fn`'s
-   *  own override resolution fails to find the receiver's concrete
-   *  implementation and falls back to an abstract, uninterpretable
-   *  declaration -- draining in place here sidesteps needing to fix that
-   *  resolution generally.
+  /** Materializes anything collection-like into a host `Seq[Object]`. Host
+   *  `Seq`/`Option` and interpreted `::`/`Nil` chains are immediate (`asObjectList`);
+   *  anything else is taken to be an interpreted lazy view (`View.Collect`,
+   *  `View.ZipAll`) and drained through its own `iterator`, interpreted too.
+   *  Works around override resolution falling back to an abstract declaration, as
+   *  for `IterableFactory#from` (see `interpretCollectionFactory`).
    */
   private def forceIterable(v: Object)(using Env): scala.collection.Seq[Object] = v match
     case s: scala.collection.Seq[Object @unchecked] => s
@@ -4785,36 +4430,14 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
   private def interpretModuleAccess(fn: Symbol)(using env: Env): Object =
     wellKnownSingleton(fn).getOrElse {
       moduleSuperCtorCall(fn.moduleClass) match
-        // Reuse ordinary expression interpretation (Block-of-locals, then a
-        // `new` call) rather than re-extracting args by hand -- it already
-        // knows how to bind the block's locals and run the constructor call.
+        // Reuse ordinary interpretation (a block of locals, then `new`), which binds the
+        // locals and runs the constructor.
         //
-        // NOTE: this builds a SEPARATE instance of the superclass itself,
-        // not one bound as `fn.moduleClass`'s own `this` -- so a `self`-style
-        // alias the superclass captures (e.g. `scala.runtime
-        // .ClassValueCompat`'s own `self =>`) resolves to that throwaway
-        // instance, not this module, and virtual dispatch on it (e.g.
-        // `computeValue`) won't find this module's own override. A more
-        // correct fix was tried (running the superclass constructor against
-        // an `InterpretedInstance` bound as `fn.moduleClass` itself) but had
-        // to be reverted: it made EVERY module access whose class extends
-        // some superclass with real constructor args return a real
-        // `InterpretedInstance` instead of `ModuleValue` -- a far bigger
-        // blast radius than intended, which broke unrelated, previously-
-        // working macro derivations (observed: upickle's own `ReadWriter`
-        // derivation regressed to a `StackOverflowError`). Left as a known
-        // gap rather than re-attempted broadly EXCEPT for this one, curated,
-        // well-known JDK-compat shim class (not user code, so no unrelated
-        // module can be affected): a module extending `ClassValueCompat`
-        // directly (e.g. `scala.reflect.ClassTag`'s own private `cache`
-        // object) genuinely NEEDS its virtual `computeValue` override
-        // reachable -- there's no other correct behavior here at all, since
-        // `computeValue` is abstract on `ClassValueCompat` itself and only
-        // ever gets a real body from a module like this overriding it
-        // (reached through http4s's `uri"..."` literal macro's own
-        // `ClassTag`-caching call chain). Scoped by the super-called class
-        // itself (not by `fn.moduleClass`'s name/shape), so it can't
-        // silently start matching some unrelated module.
+        // Known gap: this builds a separate instance of the superclass, not the module's
+        // own `this`, so virtual calls on it miss the module's overrides. Doing that for
+        // every module broke derivations, so only `ClassValueCompat` subclasses get it:
+        // its `computeValue` is abstract and only the module implements it
+        // (`ClassTag`'s cache object).
         case Some(parentTree)
             if (parentTree match { case Block(_, e) => e; case t => t }) match {
               case Call(superFn, _) => superFn.symbol.isConstructor && superFn.symbol.owner == requiredClass("scala.runtime.ClassValueCompat")
@@ -5014,25 +4637,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
             case "pathSeparatorChar" => Some(Character.valueOf(java.io.File.pathSeparatorChar))
             case _ => None
         case "System" =>
-          // `System.out`/`System.err` field access alone (this doesn't yet
-          // make method calls on the resulting real `PrintStream` work --
-          // `println`/`print`/etc on it still hit their own separate "no
-          // built-in intrinsic exists for it", unlike most other real host
-          // objects elsewhere in this file -- that's a bigger, not-yet-done
-          // follow-up). Still real and worth having on its own: without even
-          // this, a macro that reads `System.err`/`System.out` at all (not
-          // necessarily to call a method on it -- e.g. passing it on to
-          // something else) hits "no built-in intrinsic exists for it" on
-          // the FIELD ACCESS ALONE -- and since that's a hard
-          // `StopInterpretation`, not a warning, the enclosing macro call
-          // fails entirely; if that failure happens to be for an
-          // `Expr[Boolean]` feeding an `inline if`, the caller sees a much
-          // more confusing cascading error ("Cannot reduce `inline if`
-          // because its condition is not a constant value: ??? :Boolean")
-          // that doesn't even mention `System.err` at all. Found while
-          // trying to add `System.err.println`-based compile-time tracing
-          // to a real macro to debug the upickle enum-writer bug (see
-          // docs/findings.md) -- the tracing attempt itself hit this gap.
+          // Reading `System.out`/`System.err` must not fail, even where the macro only passes
+          // the stream on: a `StopInterpretation` here surfaces as an unrelated error (e.g.
+          // "Cannot reduce `inline if`"). Only some `PrintStream` methods have intrinsics.
           sym.name.toString match
             case "out" => Some(System.out)
             case "err" => Some(System.err)
@@ -5045,7 +4652,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
       if sym.isDefinedInCurrentRun || !sym.defTree.isEmpty then ""
       else if sym.is(JavaDefined) then " (a JDK method: there is no body to interpret)"
       else " (its definition tree is not retained -- likely defined in a separately-compiled dependency; " +
-           "this own-implementation interpreter does not yet unpickle cross-module TASTy bodies, see docs/findings.md)"
+           "this own-implementation interpreter does not yet unpickle cross-module TASTy bodies)"
     throw new StopInterpretation(
       em"Interpreter (own implementation) does not support calling ${sym.showLocated}: no built-in intrinsic exists for it$hint",
       pos)
@@ -5628,10 +5235,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
       // body, but a `TupleN` is just its N fields, constructible directly.
       case "apply" if isTupleName(ownerStripped) =>
         Some(Tuple.fromArray(args.toArray))
-      // NOT `Some.apply(x)` (deliberately not special-cased): with
-      // dist/lib/scalalib-retained.jar on the classpath, `Option.scala`'s
-      // own compiler-generated `Some.apply` has a real retained body
-      // `resolveExternalDefTree` can run directly.
+      // `Some.apply(x)` is not special-cased: its body in the stdlib's TASTy runs
+      // like any other.
       case "apply" if ownerName == "ApplyModule" =>
         args match
           case (fun: Tree) :: as :: Nil => Some(tpd.Apply(fun, asObjectList(as).asInstanceOf[List[Tree]]))
@@ -5882,12 +5487,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
       case "ofMacroExpansion" if ownerName == "PositionModule" =>
         Some(MacroExpansion.position.getOrElse(pos.sourcePos))
 
-      // `PositionMethods`: `Position` (`quotes.reflect.Position`) is a real
-      // dotc `SourcePosition` under the hood -- these are its own plain real
-      // members (real QuotesImpl, QuotesImpl.scala:3363-3373), called
-      // directly the same way `TreeMethods#pos` above is. Needed by
-      // munit/utest's own `Location`/`Clue`/source-echoing macros, which is
-      // where this real-world gap was found (see docs/findings.md).
+      // `Position` is a dotc `SourcePosition`: call its members directly, as `QuotesImpl`
+      // does. Used by source-location macros (munit, utest).
       case "start" if ownerName == "PositionMethods" =>
         args.headOption.collect { case p: dotty.tools.dotc.util.SourcePosition => Int.box(p.start) }
       case "end" if ownerName == "PositionMethods" =>
@@ -5955,17 +5556,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
         args match
           case List(s: String) => Some(Boolean.box(java.lang.Boolean.parseBoolean(System.getProperty(s))))
           case _ => None
-      // `java.lang.Class.forName(name[, initialize, loader])`: real
-      // JDK-native reflection, and genuinely unanswerable here -- this
-      // interpreter has no real classloading story at all (see `classOf[T]`
-      // above: macro-time types aren't loadable classes, and this compiler
-      // itself never dynamically loads arbitrary classes by name either,
-      // see docs/findings.md "Blocker 2"). The only real caller observed is
-      // `scala.runtime.ClassValueCompat`'s JDK-version feature probe
-      // (`Class.forName("java.lang.ClassValue", ...)` guarded by its own
-      // `catch case _: ClassNotFoundException`), where "not found" is
-      // always a sound, if pessimistic, answer -- it just selects that
-      // class's own plain `WeakHashMap`-backed fallback implementation.
+      // `Class.forName` cannot be answered: no class loading. "Not found" is sound for
+      // the known caller, `ClassValueCompat`'s JDK feature probe, which catches
+      // `ClassNotFoundException` and falls back.
       case "forName" if ownerStripped == "Class" && fn.owner.is(JavaDefined) =>
         val name = args.headOption.collect { case s: String => s }.getOrElse("")
         // Exception: a Scala standard-library module class (`scala.Some$`,
@@ -6015,17 +5608,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
       case "hi" if ownerName == "TypeBoundsMethods" =>
         args.headOption.collect { case b: TypeBounds => b.hi.stripLazyRef }
 
-      // `TermModule#betaReduce(term)`: real QuotesImpl (QuotesImpl.scala:
-      // 434-449) reduces `((x1, ..., xn) => body)(v1, ..., vn)`-shaped
-      // applications via dotc's own REAL `dotty.tools.dotc.transform.
-      // BetaReduce` utility -- called directly, same as any other
-      // dotc-internal API this file already calls straight (not part of
-      // the Quotes stub surface at all, a genuine compiler-internal
-      // transform living in this same binary). Needed by macro libraries
-      // that build a lambda application via `Expr.betaReduce` rather than
-      // relying on the backend to inline it later (e.g. utest's own
-      // `Tracer.traceOneWithCode`/`Tracer.apply`, `scli test`, see
-      // docs/findings.md).
+      // `Expr.betaReduce`, as `QuotesImpl` does it: reduce `((x1, ..., xn) => body)(v1, ..., vn)`
+      // with the compiler's `BetaReduce`. Macros build lambda applications this way
+      // (utest's tracer).
       case "betaReduce" if ownerName == "TermModule" =>
         args.headOption.collect { case t: Tree =>
           val reduced = new tpd.TreeMap {
@@ -6050,19 +5635,10 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
               mt => resultTypeExp(mt.asInstanceOf[Object]).asInstanceOf[Type]))
           case _ => None
 
-      // `quotes.reflect.XxxModule#copy(original)(...)`: real QuotesImpl
-      // implements essentially all of these as a thin `tpd.cpy.Xxx(original)(...)`
-      // (dotc's own tree-copier, preserving span/type from `original` while
-      // substituting the given children) -- needed by the real default
-      // `TreeMap#transformTerm`/etc (`Quotes.scala`'s own library source,
-      // itself real interpretable Scala, calling BACK into these `copy`
-      // module methods for every tree shape it doesn't special-case), which
-      // any macro's own `new TreeMap { override def transformXxx = ... }`
-      // (calling `super.transformXxx` for every shape it doesn't override
-      // itself) exercises broadly -- e.g. utest's own `Tracer.tracingMap`
-      // (`scli test`, see docs/findings.md). Curated over the common TERM
-      // shapes as exercised; `TypeTree`-shape copies
-      // (`TypeSelect`/`Annotated`/etc) aren't covered yet.
+      // `XxxModule#copy(original)(...)`: `tpd.cpy` keeps `original`'s span and type, as
+      // `QuotesImpl` does. The library's `TreeMap#transformXxx` defaults call these, so
+      // any macro subclassing `TreeMap` needs them. Term shapes only; `TypeTree` copies
+      // are not covered.
       case "copy" if ownerName == "SelectModule" =>
         args match
           case (original: Tree) :: (qual: Tree) :: (name: String) :: Nil => Some(tpd.cpy.Select(original)(qual, name.toTermName))
@@ -6935,16 +6511,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
       case ("FlexibleTypeModule", "apply", (tp: Type) :: Nil) => Some(T.FlexibleType(tp))
       case _ => reflectModules(owner, name, args)
 
-  // Maps every member of the public `scala.quoted.Quotes#FlagsModule` API
-  // (`quotes.reflect.Flags.X`) to its real dotc `FlagSet` constant -- was
-  // curated on demand as specific macro shapes got exercised (only the
-  // dozen or so a handful of test-fixture macros needed), which left this
-  // gap-prone for any other macro (e.g. upickle's enum/case-class
-  // `derives ReadWriter`, which alone needed `Lazy`/`AbsOverride`/`Local`/
-  // `NoInits`/`Param`/`ParamAccessor`/`Private`/`Synthetic` on top of
-  // `Implicit`). Filled out exhaustively against the real public API
-  // surface (`scala.quoted.Quotes`'s own `FlagsModule` trait) instead of
-  // continuing to add one at a time per crash.
+  // Every member of `quotes.reflect.Flags`, mapped to its `FlagSet`.
   private def flagConstant(name: String): FlagSet = name match
     case "EmptyFlags" => EmptyFlags
     case "Abstract" => Abstract
@@ -7182,9 +6749,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
     case _ => None
 
   // ---------------------------------------------------------------------
-  // A curated, explicitly-not-exhaustive set of stdlib intrinsics: enough
-  // for the test fixtures under interpreter/test-fixtures. Extend as more
-  // macro patterns are added, following the same shape.
+  // Stdlib intrinsics: a curated, not exhaustive set. Extend as macros need more,
+  // following the same shape.
   // ---------------------------------------------------------------------
 
   /** Calls a named, no-tree-available method directly on an
@@ -7729,15 +7295,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
       case (m: java.util.Map[Object @unchecked, Object @unchecked], "clear", Nil) if fn.owner.is(JavaDefined) => m.clear(); Some(().asInstanceOf[Object])
       case (m: java.util.Map[Object @unchecked, Object @unchecked], "size", Nil) if fn.owner.is(JavaDefined) => Some(Int.box(m.size()))
       case (m: java.util.Map[Object @unchecked, Object @unchecked], "isEmpty", Nil) if fn.owner.is(JavaDefined) => Some(Boolean.box(m.isEmpty()))
-      // `java.util.regex.Pattern`/`Matcher`: real JDK classes, no retained
-      // Scala source ever -- needed by `scala.util.matching.Regex`'s own
-      // `replaceAllIn`/`findFirstIn`/etc (interpreted, since `Regex` itself
-      // is real, retained Scala source), used by e.g. a derivation macro's
-      // own compile-time string post-processing (utest's
-      // `StringUtilHelpers.stripScalaCorePrefixes`, `scli test`, see
-      // docs/findings.md). `java.lang.StringBuilder` (not `StringBuffer`)
-      // since that's the overload `Regex.Replacement` builds against --
-      // see the matching `newStdlibCollection` case.
+      // `java.util.regex.Pattern`/`Matcher` are JDK classes with no tree; the interpreted
+      // `scala.util.matching.Regex` calls them. `java.lang.StringBuilder`, not
+      // `StringBuffer`: the overload `Regex.Replacement` uses (see `newStdlibCollection`).
       case (p: java.util.regex.Pattern, "matcher", List(s: CharSequence @unchecked)) => Some(p.matcher(s))
       case (m: java.util.regex.Matcher, "find", Nil) => Some(Boolean.box(m.find()))
       case (m: java.util.regex.Matcher, "find", List(i: Integer)) => Some(Boolean.box(m.find(i)))
@@ -7793,12 +7353,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
       case (sb: java.lang.StringBuilder, "indexOf", (v: String) :: Nil) => Some(Int.box(sb.indexOf(v)))
       case (sb: java.lang.StringBuilder, "substring", (a: Integer) :: Nil) => Some(sb.substring(a))
       case (sb: java.lang.StringBuilder, "substring", (a: Integer) :: (b: Integer) :: Nil) => Some(sb.substring(a, b))
-      // `java.io.PrintStream` (`System.out`/`System.err`, see
-      // `javaStaticFieldConstant`'s own `"System"` case): real JDK-native
-      // methods, no retained Scala source ever. Curated by the overloads a
-      // macro debug-printing at compile time (`System.err.println(s"...")`,
-      // a completely ordinary thing to reach for) actually needs -- not
-      // exhaustive.
+      // `java.io.PrintStream` (`System.out`/`System.err`) has no tree: only the overloads
+      // used for compile-time debug printing.
       case (p: java.io.PrintStream, "println", Nil) => p.println(); Some(().asInstanceOf[Object])
       case (p: java.io.PrintStream, "println", List(s: String)) => p.println(s); Some(().asInstanceOf[Object])
       case (p: java.io.PrintStream, "println", List(v)) => p.println(v); Some(().asInstanceOf[Object])
@@ -8018,15 +7574,8 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
         m.iterator.foreach(f); Some(().asInstanceOf[Object])
       case (s: scala.collection.Seq[Object] @unchecked, "apply", (i: Integer) :: Nil) => Some(s(i))
       case (s: scala.collection.Seq[Object] @unchecked, "zip", (o: scala.collection.Seq[Object] @unchecked) :: Nil) => Some(s.zip(o))
-      // NOT `zipAll`/`collect` (deliberately not special-cased): with
-      // dist/lib/scalalib-retained.jar on the classpath, `IterableOps`'s
-      // own real bodies for these run directly via `resolveExternalDefTree`
-      // (`collect`'s own body dispatches to the existing
-      // `"isDefinedAt"/"apply"/"lift"` cases below for its partial-function
-      // argument). Interpreting the real generic implementation instead of
-      // a hand-written shortcut also fixed a real bug: our shortcut's
-      // differently-shaped output tree was missing a source position
-      // `Splicer`'s downstream processing needed.
+      // `zipAll`/`collect` are not special-cased: `IterableOps`'s own bodies are
+      // interpreted, and produce trees with the source positions `Splicer` needs.
       case (s: scala.collection.Seq[Object] @unchecked, "zipWithIndex", Nil) => Some(s.zipWithIndex.map((v, i) => (v, Int.box(i))))
       // `IterableOps#iterableFactory`/`SeqOps#iterableFactory`: genuinely
       // abstract (each concrete collection overrides it to return its own
@@ -8094,20 +7643,7 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
       case (s: scala.collection.Seq[Object] @unchecked, "::" | "+:", (v: Object) :: Nil) => Some(v +: s)
       case (s: scala.collection.Seq[Object] @unchecked, ":+", (v: Object) :: Nil) => Some(s :+ v)
       case (a: scala.collection.Seq[Object] @unchecked, "++", (b: scala.collection.Seq[Object] @unchecked) :: Nil) => Some(a ++ b)
-      // `List#:::` is NOT `++` under a different name: `a ::: b` means "prepend
-      // b in front of a" (real signature `def :::[B >: A](prefix: List[B]):
-      // List[B]`, receiver's elements come AFTER the argument's) -- the
-      // opposite operand order from `++`. Confirmed via a real, reproducible
-      // bug this conflation caused: upickle's own `defineEnumVisitorsImpl`
-      // (upickle-implicits' macros.scala) builds `topTraitDefs.toList :::
-      // subTypeDefs` expecting the whole-type definition to land FIRST (so
-      // `allDefs.head` -- the value spliced back as the derived instance --
-      // is the merged multi-case Writer/Reader, not an arbitrary per-case
-      // one) -- with `a ++ b` computed instead of the correct `b ++ a`, the
-      // whole-type definition silently ended up LAST, and `allDefs.head`
-      // returned a per-case (ordinal-0) leaf instead, which every other
-      // case's serialization then silently used too. See docs/findings.md,
-      // "The upickle enum-writer MatchError: null bug".
+      // `a ::: b` puts the argument first (`def :::(prefix)`), the reverse of `++`.
       case (a: scala.collection.Seq[Object] @unchecked, ":::", (b: scala.collection.Seq[Object] @unchecked) :: Nil) => Some(b ++ a)
       case (s: String, "length", Nil) => Some(Int.box(s.length))
       case (s: String, "+", (o: Object) :: Nil) => Some(s + String.valueOf(o))
@@ -8150,24 +7686,9 @@ class Interpreter(pos: SrcPos, classLoader0: ClassLoader)(using Context):
       case (s: String, "endsWith", (v: String) :: Nil) => Some(Boolean.box(s.endsWith(v)))
       case (s: String, "contains", (v: CharSequence) :: Nil) => Some(Boolean.box(s.contains(v)))
       case (s: String, "replace", (a: CharSequence) :: (b: CharSequence) :: Nil) => Some(s.replace(a, b))
-      // Real JDK/Scala `String#split` returns a genuine `Array[String]`, NOT
-      // a `Seq` -- returning `.toSeq` here instead used to look harmless
-      // (our own Seq-based intrinsics, e.g. `map`/`filter` above, then apply
-      // directly without needing real `ArrayOps` interpretation at all), but
-      // it's a real representation mismatch: the SOURCE tree already has an
-      // implicit `scala.Predef.refArrayOps`/`genericArrayOps` conversion
-      // node wrapping the split result wherever it needs `.iterator`/etc
-      // (inserted by dotc's typer, which only ever saw the STATIC
-      // `Array[String]` return type) -- interpreting that conversion with
-      // our substituted `ArraySeq` as `xs` instead of the real array it
-      // expects crashes deep inside real `ArrayOps` source, which pattern-
-      // matches on `xs`'s own runtime type (`Array[AnyRef]`/`Array[Int]`/
-      // etc) to pick a primitive-vs-reference iteration strategy and has no
-      // case for a boxed `ArraySeq` at all (observed via ip4s's own
-      // `Hostname.fromString`, whose `value.split('.').iterator.map(...)`
-      // is exactly this shape). Real `ArrayOps` interpretation already works
-      // correctly given a genuine array, so returning one instead of the
-      // premature `.toSeq` fixes this without needing any new intrinsic.
+      // Return a real `Array[String]`, not a `Seq`: the typed tree wraps the result in
+      // `refArrayOps`, and the interpreted `ArrayOps` matches on the array's runtime
+      // type.
       case (s: String, "split", (sep: String) :: Nil) => Some(s.split(sep))
       case (s: String, "split", (sep: Character) :: Nil) => Some(s.split(java.util.regex.Pattern.quote(sep.toString)))
       case (s: String, "toCharArray", Nil) => Some(s.toCharArray)
@@ -8760,24 +8281,9 @@ object Interpreter:
   private val lambdaTypeMethodsOwners: Set[String] = Set("MethodTypeMethods", "PolyTypeMethods", "TypeLambdaMethods")
 
   /** Exception that stops interpretation if some issue is found */
-  // `ControlThrowable`, not a plain `Exception`: this is a control-flow
-  // signal ("give up interpreting, report this and abort"), never a real
-  // exception raised by the program being interpreted -- and per its own
-  // doc, `scala.util.control.NonFatal` deliberately does NOT match
-  // `ControlThrowable` ("should not normally be caught"). That distinction
-  // is load-bearing here, not cosmetic: interpreted STDLIB/library source
-  // frequently wraps calls in its own `try { ... } catch { case
-  // NonFatal(e) => ... }` (e.g. `scala.sys.SystemProperties#wrapAccess`),
-  // and this interpreter's own `Try`-node handling (see `interpretTree0`)
-  // matches a catch clause's exception type via `matchesRuntimeType`, which
-  // defaults to `true` ("matches") for any type it doesn't specifically
-  // recognize -- so a plain-`Exception` `StopInterpretation` raised INSIDE
-  // such a `try` used to get silently swallowed by totally unrelated catch
-  // clauses (e.g. `case _: AccessControlException => None`), turning a
-  // clean "unsupported feature" abort into silently wrong output instead
-  // of a compile error. `ControlThrowable` fixes this at the root for
-  // every such site at once, instead of needing an explicit rethrow guard
-  // at each one.
+  // `ControlThrowable`, so that `NonFatal` does not match it: interpreted library
+  // code catching `NonFatal`, or an exception type `matchesRuntimeType` does not
+  // know, would otherwise swallow the abort and give wrong output.
   class StopInterpretation(val msg: Message, val pos: SrcPos) extends scala.util.control.ControlThrowable
 
   object Call:

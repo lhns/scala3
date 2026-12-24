@@ -10,7 +10,7 @@ import dotty.tools.io.AbstractFile
 object CompilerCompat {
   val Inlines = dotty.tools.dotc.inlines.Inlines
   val SymUtils = dotty.tools.dotc.core.Symbols
-  // Self-hosted dotc has no backend.jvm: its own copy of the same extensions (patches/scala3-0006).
+  // Self-hosted dotc has no backend.jvm: its own copy of the same extensions.
   val SymbolExtensions = dotty.tools.dotc.core.SymExtensions.symExtensions
 
   type ScalaPrimitives = dotty.tools.backend.ScalaPrimitives

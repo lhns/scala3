@@ -1,16 +1,9 @@
 package dotty.tools.dotc.sbt
 
-/** Local stand-ins for `xsbti.api.DependencyContext`/`xsbti.UseScope`
- *  (from `org.scala-sbt:compiler-interface`, the real zinc integration
- *  artifact -- confirmed to have no Scala Native cross-build). This
- *  toolchain never wires in a real zinc `xsbti.AnalysisCallback` (there is
- *  no incremental-recompilation build tool driving this compiler that
- *  way), so `ExtractDependencies`'s `DependencyRecorder` -- used
- *  unconditionally from `typer/Synthesizer.scala`, `typer/Typer.scala`, and
- *  `transform/Inlining.scala`, not just from the `ExtractDependencies`
- *  phase itself -- only needs to record and later iterate these values
- *  locally, never hand them to a real `xsbti`-typed callback. See
- *  docs/findings.md's "frontend-only smoke test" scoping.
+/** Local stand-ins for `xsbti.api.DependencyContext`/`xsbti.UseScope` (from zinc's
+ *  `compiler-interface`, which has no Scala Native build). No `xsbti.AnalysisCallback`
+ *  drives this compiler, so `DependencyRecorder` (also used by `Synthesizer`, `Typer`
+ *  and `Inlining`) only records and iterates these locally.
  *
  *  Same member names as their `xsbti` originals, so callers are unchanged
  *  beyond the import.

@@ -2,7 +2,7 @@ import scala.quoted.*
 
 // Regression coverage for Interpreter.scala bugs found via real third-party macros (ip4s, cats,
 // http4s). Each case runs at macro expansion time (interpreted, not compiled), like the macro
-// that hit it. See docs/findings.md.
+// that hit it.
 object Regressions:
 
   // `scala.util.matching.Regex#unapplySeq`'s varargs pattern (`case Pattern(_*) => ...`) with
@@ -105,12 +105,8 @@ object Regressions:
     mapped.size == 40 && mapped.toList.size == 40 && mapped.contains(41) &&
       Set(Seq("a"), Seq("b"), Seq("c", "d"), Seq("e"), Seq("f")).map(_.toList).toList.size == 5
 
-  // JDK classes with no TASTy of their own (`java.util.StringJoiner`,
-  // `Optional`, `UUID`, `java.net.URI`) run from scala-native's javalib TASTy
-  // (`dist/lib/javalib-tasty.jar`, Interpreter's `JavalibOverlay`) instead of
-  // needing a hand-written intrinsic per method: constructors, instance and
-  // static methods, javalib-private helper classes (`URIEncoderDecoder`) and
-  // a local-def `return` (`URI`'s parser) all go through the real bodies.
+  // JDK classes have no TASTy to interpret, so only the interpreter's built-in
+  // intrinsics can answer them. `StringJoiner` has none: hence the `xfail`.
   def javalibBodies: Boolean =
     val joiner = new java.util.StringJoiner(", ", "[", "]")
     joiner.add("a").add("b")

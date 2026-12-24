@@ -10,10 +10,10 @@
 #              -Xearly-tasty-output) and expanded in step 2 against step 1's output, -Yretain-trees in both;
 #              the macro runs the tree interpreter over stdlib code (List/Map/String ops)
 #   neg        must fail (exit 1) with the same diagnostics (text and positions) as the reference
-#   scalino    separately compiled macro fixtures from scalino's interpreter tests (fixtures/scalino/*,
+#   scalino    separately compiled macro fixtures (fixtures/scalino/*,
 #              NAME_1.scala then NAME_2.scala, -Yretain-trees)
-#   scalino-same-run  macros used in their own compilation run (scalino's same-run fixtures and
-#              examples/interpreter-regressions): the published compiler cannot compile these, so the
+#   scalino-same-run  macros used in their own compilation run (same-run fixtures and
+#              interpreter-regressions): the published compiler cannot compile these, so the
 #              reference is the golden hashes (below)
 #   pos        the tests/pos files listed in pos-sample.txt, compiled one by one; js target only
 #   load       basic, semantics, macro and three pos files, each compiled 4 times at the same time (PAR_N): the
@@ -214,7 +214,7 @@ for t in $TARGETS; do
     case "$c" in
       basic|semantics|macro) check_unit "$t" "$c" plain $([[ $c == macro ]] && echo 0 || echo 1) "$FIX/$c" ;;
       neg) check_unit "$t" "$c" neg 0 "$FIX/$c" ;;
-      scalino) # separately compiled macro fixtures from scalino's interpreter tests
+      scalino) # separately compiled macro fixtures
         before=$npass; total=0
         for f in $(each_dir scalino); do total=$((total+1)); QUIET=1 check_unit "$t" "scalino-$f" plain 0 "$FIX/scalino/$f"; done
         echo "[$t/scalino] $((npass-before)) of $total fixtures pass" ;;

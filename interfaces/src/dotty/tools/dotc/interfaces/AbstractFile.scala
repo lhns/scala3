@@ -10,13 +10,8 @@ import java.util.Optional
  *  User code should not implement this interface, but it may have to
  *  manipulate objects of this type.
  *
- *  Ported from the original `AbstractFile.java` (`scala3-interfaces` has no
- *  Scala Native cross-build -- confirmed empirically, `cs fetch
- *  org.scala-lang:scala3-interfaces_native0.5_3:3.8.4` fails with "not
- *  found" -- and Scala Native's own dotc can't compile `.java` sources into
- *  itself, so this module's real source, found at `vendor/scala3/interfaces/src`,
- *  needed the same Scala port every other `.java` file in this reduced
- *  source set did. See docs/findings.md's "frontend-only smoke test" scoping.)
+ *  Scala port of `AbstractFile.java`: Scala Native and Scala.js cannot compile
+ *  Java sources.
  */
 trait AbstractFile {
   /** @return The name of this file, note that two files may have the same name. */

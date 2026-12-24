@@ -205,12 +205,8 @@ trait ImportSuggestions:
           case _ =>
             (pt, EmptyTree, Candidate.Value)
         val candidate = Candidate(ref, kind, 0)
-        // The per-candidate `Timer`/`TimerTask`-based cancellation upstream is dropped:
-        // `java.util.Timer`/`TimerTask` need real JVM scheduling, unsupported by this toolchain
-        // (no Scala Native port confirmed). The outer `deadLine` check above (and on `shallowTest`)
-        // remains as the real timeout defense; this only drops a second, finer-grained safety net
-        // for a single pathological candidate hanging past its own slice of the budget. See
-        // docs/findings.md's "frontend-only smoke test" scoping.
+        // Upstream's per-candidate `Timer` cancellation is dropped (`java.util.Timer` is not
+        // available on every host); the `deadLine` check above remains the timeout.
         typedImplicit(candidate, expectedType, argument, span)(
           using testContext()).isSuccess
       }

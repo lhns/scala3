@@ -16,7 +16,7 @@ import scala.collection.mutable.ArrayBuffer
  * A representation of the compiler's class- or sourcepath.
  */
 trait ClassPath {
-  // java.net.URL does not exist on Scala Native (patches/scala3-0006)
+  // `URI`, not `URL`: Scala Native has no `java.net.URL`.
   def asURLs: Seq[URI] = Seq.empty
   def hasPackage(pkg: String): Boolean = false
   def packages(inPackage: String): Iterable[String] = Seq.empty

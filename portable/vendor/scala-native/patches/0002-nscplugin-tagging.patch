@@ -1,4 +1,4 @@
-From scalino (https://github.com/lolgab/scalino) patches/scala-native-0002-nscplugin-tagging.patch, only the hunks for the vendored directories.
+Imported (scala-native-0002-nscplugin-tagging.patch, see portable/README.md, Origin): only the hunks for the vendored directories.
 
 diff --git a/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/PrepNativeInterop.scala b/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/PrepNativeInterop.scala
 index f10b7c6..980d601 100644

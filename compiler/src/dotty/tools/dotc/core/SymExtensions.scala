@@ -1,16 +1,9 @@
 package dotty.tools.dotc
 package core
 
-/** A handful of `Symbol` extension methods originally defined alongside
- *  `backend.jvm.DottyBackendInterface.symExtensions`, used outside
- *  `backend/jvm` too (`SymbolLoaders.scala`, `profile/Profiler.scala`,
- *  `transform/TreeChecker.scala`). Extracted to its own file, verbatim,
- *  so those callers don't need `backend.jvm` at all -- that package's
- *  `org.scala-lang.modules:scala-asm` dependency has no Scala Native
- *  cross-build, so `backend/jvm` is excluded entirely from this reduced
- *  source set (see docs/findings.md's "frontend-only smoke test" scoping).
- *  `backend.jvm.DottyBackendInterface`'s own `symExtensions` (identical
- *  body) still exists for that package's own internal use.
+/** `Symbol` extensions copied from `backend.jvm.DottyBackendInterface.symExtensions`,
+ *  for the callers outside `backend/jvm`: that package is not built, as scala-asm
+ *  has no Scala Native build.
  */
 object SymExtensions {
   import Contexts.*

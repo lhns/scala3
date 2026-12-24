@@ -11,7 +11,7 @@ class ScopedVar[A](name: String) {
   def this() = this(null)
 
   private var init = false
-  @nowarn // no msg= filter: scalino-dotc <= v0.0.33 crashes on one (no \e in its regex, patch 0044)
+  @nowarn
   private var value: A = _
 
   def get: A =
@@ -52,7 +52,7 @@ object ScopedVar {
 
   implicit def toValue[T](scVar: ScopedVar[T]): T = scVar.get
 
-  @nowarn // no msg= filter: scalino-dotc <= v0.0.33 crashes on one (no \e in its regex, patch 0044)
+  @nowarn
   def scoped[T](ass: Assignment[_]*)(body: => T): T = {
     val stack = ass.map(_.push())
     try body
