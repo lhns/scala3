@@ -299,10 +299,8 @@ object Phases {
       myTyperPhase = phaseOfClass(classOf[TyperPhase])
       myPostTyperPhase = phaseOfClass(classOf[PostTyper])
       mySbtExtractDependenciesPhase = phaseOfClass(classOf[sbt.ExtractDependencies])
-      // `sbt.ExtractAPI` is excluded from this reduced source set entirely
-      // (needs the rest of the real `xsbti.api.*` surface, unlike
-      // `sbt.ExtractDependencies` -- see docs/findings.md's "frontend-only
-      // smoke test" scoping) -- there is no such phase to ever find.
+      // `sbt.ExtractAPI` is not built (it needs the `xsbti.api` classes), so there is
+      // no such phase.
       mySbtExtractAPIPhase = NoPhase
       mySetRootTreePhase = phaseOfClass(classOf[SetRootTree])
       myPicklerPhase = phaseOfClass(classOf[Pickler])

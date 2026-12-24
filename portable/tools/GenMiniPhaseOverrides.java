@@ -1,14 +1,13 @@
 // Build-time-only tool (run on a real JVM, never shipped). Scans the exact
-// classpath scalino-dotc's native-image build bakes in (compiler jar(s) +
-// nscplugin jar) for every class assignable from
+// classpath the portable compiler is built from (compiler classes +
+// nscplugin) for every class assignable from
 // dotty.tools.dotc.transform.MegaPhase$MiniPhase, and for each one records
 // which of MiniPhase's overridable prepareFor*/transform* methods it
 // declares -- using real JVM reflection, here, once, offline.
 //
 // This produces the exact same fact MegaPhase.scala's `defines` used to
 // compute at runtime via `cls.getDeclaredMethods` -- Scala Native has no
-// general reflection API to do that lookup at runtime (see docs/findings.md
-// "Blocker A"), so we compute it here instead and bake it into a generated
+// general reflection API to do that lookup at runtime, so we compute it here instead and bake it into a generated
 // Scala source file consumed as a plain, reflection-free Map.
 //
 // Usage: GenMiniPhaseOverrides <scan-classpath> <extra-classpath>... <output-.scala-path>
@@ -36,7 +35,7 @@ import java.util.jar.JarFile;
 public class GenMiniPhaseOverrides {
 
   // Keep in sync with MegaPhase.MiniPhase's overridable prepareFor*/transform*
-  // methods (vendor/scala3/compiler/src/dotty/tools/dotc/transform/MegaPhase.scala).
+  // methods (compiler/src/dotty/tools/dotc/transform/MegaPhase.scala).
   static final Set<String> OVERRIDABLE_NAMES = new HashSet<>(java.util.Arrays.asList(
     "prepareForIdent", "prepareForSelect", "prepareForThis", "prepareForSuper", "prepareForApply",
     "prepareForTypeApply", "prepareForLiteral", "prepareForNew", "prepareForTyped", "prepareForAssign",

@@ -1,13 +1,12 @@
 package dotty.tools.sjs.ir
 
 /** Pure Scala SHA-1, replacing scalajs-ir's `java.security.MessageDigest` wrapper: javalib-native has
- *  no MessageDigest. build/04c-fetch-jslink-sources.sh copies this file over the original. The digest
+ *  no MessageDigest. `build.sbt` compiles this file instead of the original. The digest
  *  only versions IR trees, it is not used for anything security-relevant.
  *
  *  Whole blocks are hashed straight from the caller's array (only the tail of a block is copied), each
  *  group of 20 rounds has its own loop (no per-round tuple of function and constant), and the state is
- *  in plain fields rather than an array: tests/sha1/run.sh checks it against
- *  `shasum`. */
+ *  in plain fields rather than an array. */
 object SHA1 {
   final class DigestBuilder {
     private var h0 = 0x67452301

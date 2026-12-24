@@ -88,11 +88,8 @@ object Plugin {
   /** Create a class loader with the specified locations plus
    *  the loader that loaded the Scala compiler.
    *
-   *  `java.net.URLClassLoader` needs real reflection/dynamic classloading, unsupported by this
-   *  toolchain the same way `-Yreporter`'s `getConstructor` is (see Driver.scala) -- dynamic
-   *  plugin loading is unsupported here regardless (see `instantiate` below), so `locations`
-   *  goes unused; this just returns a real, already-existing classloader reference instead of
-   *  constructing a new one.
+   *  Plugins cannot be loaded dynamically (no `URLClassLoader` without a JVM), so
+   *  `locations` is unused and an existing loader is returned.
    */
   private def loaderFor(locations: Seq[Path]): ClassLoader = dotty.tools.dotc.util.HostCompat.classLoaderOf(classOf[Plugin])
 
@@ -100,11 +97,8 @@ object Plugin {
 
   /** Use a class loader to load the plugin class.
    *
-   *  `ClassLoader#loadClass` needs real reflection/dynamic classloading, unsupported by this
-   *  toolchain the same way `-Yreporter`'s `getConstructor` is (see Driver.scala) -- matches
-   *  this project's own already-documented stance on dynamic plugin loading (see `instantiate`
-   *  below and docs/findings.md's "Blocker 2"/"frontend-only smoke test"): a plugin must be
-   *  baked into the same build as dotc itself, not loaded by name at runtime.
+   *  Always fails: without a JVM there is no class loading, so a plugin must be
+   *  part of the compiler's own build.
    */
   def load(classname: String, loader: ClassLoader): Try[AnyClass] =
     Failure(new PluginLoadException(classname, "dynamic plugin loading is not supported by this toolchain"))
@@ -202,12 +196,8 @@ object Plugin {
   /** Instantiate a plugin class, given the class and
    *  the compiler it is to be used in.
    *
-   *  Reflective instantiation (`Class#getConstructor`) is unsupported by this toolchain --
-   *  Scala Native has no general reflection API for an arbitrary runtime-named class, same
-   *  posture as `-Yreporter` (see Driver.scala) -- and matches this project's own
-   *  already-documented stance on `--compiler-plugin`/dynamic plugin loading: a plugin must be
-   *  baked into the same build as dotc itself (see docs/findings.md, "Blocker 2" and
-   *  "frontend-only smoke test"), not instantiated reflectively at runtime.
+   *  Always fails: there is no reflective instantiation, so plugins are built in
+   *  (see `Plugins.loadRoughPluginsList`).
    */
   def instantiate(clazz: AnyClass): Plugin =
     throw new PluginLoadException(clazz.getName, "dynamic plugin instantiation is not supported by this toolchain", null)

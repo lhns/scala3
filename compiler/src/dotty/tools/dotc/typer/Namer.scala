@@ -435,15 +435,12 @@ class Namer { typer: Typer =>
       if (!(definedNames contains name)) {
         val member = pkg.info.decl(name).asSymDenotation
         if (member.isClass && !(member.is(Package))) {
-          // A file late-compiled from the source path (`-sourcepath`, the presentation compiler's
-          // sibling files) had its classes entered with a placeholder companion by
-          // `SymbolLoaders.enterToplevelsFromSource`, and that placeholder may be what is being
-          // completed right now (a reference `C()` to a class without a companion object).
-          // `addAbsentCompanions` doesn't enter a constructor proxy for it (the file isn't one of
-          // `ctx.run.files`), so marking it absent would leave `C()` with "Expected a term, but
-          // found a type". Turn the placeholder into the constructor proxy instead, as
-          // `SymbolLoader.complete` does for classes loaded from TASTy or class files (including
-          // clearing `Touched`, so the proxy's own completer doesn't see a cycle).
+          // A `-sourcepath` file compiled late had its classes entered with a placeholder companion
+          // (`SymbolLoaders.enterToplevelsFromSource`), which may be what is being completed now
+          // (`C()` on a class without a companion). `addAbsentCompanions` skips files outside
+          // `ctx.run.files`, so marking it absent would fail with "Expected a term, but found a
+          // type". Turn it into the constructor proxy instead, as `SymbolLoader.complete` does
+          // (clearing `Touched`, so the proxy's completer sees no cycle).
           val cls = pkg.info.decl(className).symbol
           if (lateCompile && !member.isCompleted && needsConstructorProxies(cls)) {
             makeConstructorCompanion(member.sourceModule.asTerm, cls.asClass)

@@ -8,15 +8,8 @@ import dotty.tools.dotc.core.Symbols.Symbol
 import dotty.tools.dotc.report
 import dotty.tools.io.AbstractFile
 
-/** `-Yprofile-enabled`'s real implementation (`RealProfiler`, JMX-based:
- *  `java.lang.management`/`javax.management` thread/GC/heap introspection)
- *  is excluded from this reduced source set -- JMX has no meaning on a
- *  target with no running JVM to introspect, so unlike most other
- *  exclusions in this build this isn't a Scala Native *maturity* gap to
- *  work around, it's a feature that's inherently JVM-only. Always resolves
- *  to `NoOpProfiler`, same posture as this project's other
- *  deliberately-unsupported flags (`-Yreporter`, `--compiler-plugin`). See
- *  docs/findings.md's "frontend-only smoke test" scoping.
+/** The JMX-based `-Yprofile-enabled` profiler needs a running JVM and is not built:
+ *  this always resolves to `NoOpProfiler`.
  */
 object Profiler {
   def apply()(using Context): Profiler =

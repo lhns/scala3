@@ -1024,13 +1024,8 @@ object CheckUnused:
           () // just recurse into args
         else
           if unapplied.exists && unapplied.owner == defn.Quotes_reflectModule then
-            // `-Wunused`'s parameter-name lookup for `quotes.reflect` extractor patterns used
-            // real JVM reflection (`Class#getConstructors`/`java.lang.reflect.Parameter`) here,
-            // unsupported by this toolchain the same way `-Yreporter` is (see Driver.scala) --
-            // Scala Native has no general reflection API, and even the *type*
-            // `java.lang.reflect.Constructor`/`Parameter` doesn't link without a real JVM behind
-            // it. Skipped: this only narrows an unused-bindings lint, never affects whether code
-            // compiles.
+            // Upstream looks up `quotes.reflect` extractor parameter names reflectively, which
+            // is not available here. Skipping it only makes an unused-bindings lint less precise.
         args.foreach(traverse)
       case tree => traverseChildren(tree)
 

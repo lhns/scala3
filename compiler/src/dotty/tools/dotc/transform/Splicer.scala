@@ -63,27 +63,11 @@ object Splicer {
             // Some parts of the macro are evaluated during the unpickling performed in quotedExprToTree
             val interpretedExpr = interpreter.interpret[Quotes => scala.quoted.Expr[Any]](tree)
             val rawInterpretedTree = interpretedExpr.fold(tree)(macroClosure => PickledQuotes.quotedExprToTree(macroClosure(QuotesImpl())))
-            // A literal constant reached through cross-module TASTy
-            // unpickling (`resolveExternalDefTree`'s `rootTreeContaining`,
-            // for a symbol/tree that lives in a *dependency* jar rather
-            // than this run's own in-memory typer output) can come back
-            // with `NoSpan` -- unlike `-Yretain-trees`, which just keeps
-            // the original, already-positioned in-memory tree object for
-            // this run's own symbols, position info surviving a real
-            // pickle/unpickle round-trip for an arbitrary dependency's TASTy
-            // isn't guaranteed for every leaf (observed via porcupine's
-            // `sql"..."` macro: a bare `""` literal it builds as its fold's
-            // starting accumulator). Typer's own `position not set for
-            // $tree` assertion fires on *any* spliced-in tree missing a
-            // span, so backfill every such node with the macro call site's
-            // own span (the best position available -- there's no better
-            // synthetic answer for a tree with no real source of its own).
-            // Likewise a node that kept the span it had in the macro's own source file
-            // (the interpreter runs the macro's retained trees; compiled macros produce
-            // unpickled quote trees, which have no spans): its offsets mean nothing in
-            // the splice's source file (they can even lie past its end), so it gets the
-            // call site's span in the call site's source, as the published compiler's
-            // spliced trees do.
+            // Spliced trees need a span in the call site's source, or typer fails with
+            // `position not set`. Literals unpickled from a dependency's TASTy may have none,
+            // and nodes from the macro's retained source have offsets meaningless here (maybe
+            // past the end of this file). Both get the call site's span, as the published
+            // compiler's spliced trees do.
             val spliceSource = splicePos.sourcePos.source
             val interpretedTree = new tpd.TreeMap {
               override def transform(t: Tree)(using Context): Tree =
@@ -306,65 +290,19 @@ object Splicer {
           case tree: Inlined if tree.inlinedFromOuterScope => tree.expansion
           case _ => body
         }
-        // Force every lazy field (a `DefDef`'s `.rhs`, most importantly)
-        // reachable from `body1` *now*, before any of the transformations
-        // below touch it. Mirrors what real dotc's own `PickledQuotes
-        // .unpickle` already does right after unpickling a quote ("Make
-        // sure trees and positions are fully loaded", `tree.foreachSubTree
-        // (identity)`) for the `unpickleExprV2` path -- this `body`, reached
-        // via a literal, retained-source `Quote` node instead, never went
-        // through that warm-up. Without it, a nested lambda buried in
-        // `body1` (e.g. jsoniter-scala's own `x => ${writeVal(out, 'x)}`
-        // inside `genWriteArray`) has its own lazy, TASTY-backed `.rhs`
-        // force-read for the first time much later, deep inside
-        // `changeNonLocalOwners`'s `TreeTypeMap` walk below -- which,
-        // empirically (confirmed via `SCALINO_INTERP_DEBUG=1`, which forces
-        // things via its own `.show` calls and happens to avoid this).
-        // sometimes corrupts the TASTY reader's position, crashing with a
-        // `MatchError` on a stray modifier-flag byte
-        // (`readSimpleType`/`readConstant` don't expect one, since it's only
-        // ever legal inside a modifier list, never as a standalone tree/type
-        // tag) deep in `TreeUnpickler`. Forcing everything upfront, in one
-        // coherent pass, avoids whatever ordering-sensitive state this
-        // depends on.
+        // Force all lazy trees of `body1` up front, as `PickledQuotes.unpickle` does:
+        // forcing a TASTy-backed `.rhs` later, during the `TreeTypeMap` walk below, can
+        // corrupt the TASTy reader's position (`MatchError` in `TreeUnpickler`).
         body1.foreachSubTree(identity)
-        // A quote's own body can locally declare a `val` (e.g.
-        // jsoniter-scala's `genReadCollection`'s `val x = $newBuilder`)
-        // whose *retained-tree* symbol still has its ORIGINAL, foreign,
-        // other-compilation-run owner, and (for a generic helper) an
-        // unsubstituted bare type-parameter type (`B`, not yet
-        // `ArrayBuffer[Int]`). `resolveNestedSplices` below, resolving a
-        // nested splice inside e.g. `x.addOne(${...})`'s own arguments,
-        // forces `TypedTreeCopier` to rebuild and immediately *re-typecheck*
-        // the enclosing `x.addOne(...)` Apply as soon as its args change --
-        // which re-derives `x`'s member `addOne` against that still-foreign,
-        // still-abstract symbol *before* either substitution below (at their
-        // usual, post-`resolveNestedSplices` spot) ever used to run, so the
-        // lookup genuinely failed ("undefined: x.addOne ... at inlining";
-        // confirmed via `SCALINO_INTERP_DEBUG=1`: `x`'s symbol's denotation
-        // isn't valid at the current period, and its owner is still the
-        // original, foreign `method genReadCollection`). Rebasing owners AND
-        // substituting type bindings first, on the raw retained body, means
-        // every reference `resolveNestedSplices` later touches -- including
-        // ones nested inside not-yet-evaluated `Quote`/`Splice` subtrees,
-        // like the `'x` argument to `readVal('x)` -- already carries a
-        // fresh, current-run-valid, fully-substituted symbol.
+        // Re-own the raw retained body and substitute type bindings before
+        // `resolveNestedSplices`: rebuilding an application there re-typechecks it, which
+        // fails on local symbols still owned by another run or typed by a bare type
+        // parameter (`val x = $newBuilder; x.addOne(${...})`).
         //
-        // The type-bindings substitution here is restricted to *type*
-        // symbols (`sym.isType`), unlike the equivalent, unfiltered one
-        // further below: `env` can also map a *term* symbol directly to a
-        // raw `Type` (a `given Type[V]` parameter, e.g. `evidence$2`, bound
-        // this way by this interpreter's own call-binding convention, not a
-        // genuine type variable). Substituting that in too here corrupts any
-        // still-unevaluated nested splice that references it as a *value*
-        // (e.g. `genNullValue[V](...)(evidence$2, ...)`): `Type#subst`
-        // replaces the whole `TermRef` with the bare `Type` itself, so the
-        // interpreter later tries to evaluate that argument expression as if
-        // it were calling the type's own class. Applying the substitution
-        // only to genuine type variables here avoids that; the unfiltered,
-        // later application (on the fully-resolved `body2`, where such
-        // term-level references are already actual values, not `Ident`
-        // trees) is unaffected either way and is left as-is.
+        // Only type symbols are substituted here: `env` also maps term symbols
+        // (`given Type[V]` parameters) to `Type`s, and substituting those would break
+        // unevaluated nested splices that use them as values. The later substitution on
+        // `body2` can be unfiltered.
         val givenBindings = givenTypeBindings(body1)
         val earlyTypeBindings = env.iterator.collect { case (sym, tp: Type) if sym.isType => (sym, tp) }.toList ++ givenBindings
         val body1b =

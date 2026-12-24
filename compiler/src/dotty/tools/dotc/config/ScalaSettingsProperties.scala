@@ -6,12 +6,8 @@ import dotty.tools.io.{AbstractFile, Directory, PlainDirectory}
 
 object ScalaSettingsProperties:
 
-  // Only the supported *keys* (JDK release numbers) matter here, not their
-  // ASM classfile-version values -- so this is a local copy of
-  // `backend.jvm.BackendUtils.classfileVersionMap`'s key set, avoiding a
-  // dependency on `backend.jvm` (whose `org.scala-lang.modules:scala-asm`
-  // dependency has no Scala Native cross-build) from this reduced source
-  // set. Keep in sync with `BackendUtils.classfileVersionMap`'s keys.
+  // A copy of the keys of `backend.jvm.BackendUtils.classfileVersionMap` (keep in
+  // sync): `backend.jvm` needs scala-asm, which has no Scala Native build.
   private val supportedTargetVersionKeys = 17 to 27
   private lazy val minTargetVersion = supportedTargetVersionKeys.min
   private lazy val maxTargetVersion = supportedTargetVersionKeys.max
@@ -22,12 +18,8 @@ object ScalaSettingsProperties:
     (minTargetVersion to maxTargetVersion).toList.map(_.toString)
 
   def supportedReleaseVersions: List[String] =
-    // Upstream caps this at the *running* JDK's own feature version
-    // (`Runtime.version().feature()`, no Scala Native port -- confirmed absent from
-    // `vendor/scala-native`'s `java.lang.Runtime`) since you can't target a release newer than
-    // the JDK actually running the compiler. There is no running JDK at all once self-hosted,
-    // so this just reports the full known range instead. See docs/findings.md's
-    // "frontend-only smoke test" scoping.
+    // Upstream caps this at the running JDK's version. There is no running JDK here,
+    // so report the whole range.
     (minReleaseVersion to maxTargetVersion).toList.map(_.toString)
 
   def supportedSourceVersions: List[String] =

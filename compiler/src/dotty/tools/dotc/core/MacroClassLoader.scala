@@ -22,12 +22,7 @@ object MacroClassLoader {
   def init(ctx: FreshContext): ctx.type =
     ctx.setProperty(MacroClassLoaderKey, makeMacroClassLoader(using ctx))
 
-  // `java.net.URLClassLoader` needs real reflection/dynamic classloading, unsupported by this
-  // toolchain the same way `-Yreporter`'s `getConstructor` is (see Driver.scala). This value is
-  // only ever passed as a constructor parameter to `Interpreter`/`Splicer.splice` (see their own
-  // callers) -- neither ever calls `.loadClass` on it, since both are this project's own
-  // reflection-free, tree-based macro execution (see docs/findings.md, "Macro execution") -- so
-  // a real, already-existing classloader reference works just as well as constructing a new
-  // classpath-derived one.
+  // No `URLClassLoader` without a JVM. `Interpreter`/`Splicer.splice` only pass this
+  // on and never load a class from it, so an existing loader will do.
   private def makeMacroClassLoader(using Context): ClassLoader = dotty.tools.dotc.util.HostCompat.classLoaderOf(getClass)
 }

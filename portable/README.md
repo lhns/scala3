@@ -1,11 +1,11 @@
 # portable dotc
 
-A Scala 3.10.0 compiler (this checkout's `compiler/`, `tasty/` and `interfaces/` sources, plus the macro
-interpreter and other patches of [scalino](https://github.com/lolgab/scalino)) cross-compiled by the
+A Scala 3.10.0 compiler (this checkout's `compiler/`, `tasty/` and `interfaces/` sources, including a macro
+interpreter and portability patches, see "Origin") cross-compiled by the
 sub-build in this directory to **three hosts**: the JVM, **Node** (Scala.js) and a **Scala Native** binary,
 so that dotc can run where there is no JVM. It compiles for the Scala.js (`-scalajs`, `.sjsir`) and Scala
 Native (`-Xplugin-require:scalanative`, `.nir`) targets, with the Scala.js IR writer and Scala Native's
-`nscplugin` built in; macros run in scalino's tree interpreter (no class loading), which needs
+`nscplugin` built in; macros run in a tree interpreter (no class loading), which needs
 `-Yretain-trees`. For most test units the output is byte-identical to the published `scala3-compiler` 3.10.0's; all
 of it is identical across the three hosts (see "Tests" for what is claimed and how it is checked).
 
@@ -78,8 +78,7 @@ dotc -javabootclasspath java.base.jar -classpath <stdlib TASTy jar>:<target libr
 - **Macros: `-Yretain-trees` in both compilations**, the one defining the macro and the one expanding it. The interpreter
   runs the macro's retained trees (a dependency's TASTy always contains them); nothing is loaded as a class.
   Stdlib code called by macros is interpreted from `scala-library`'s own `.tasty` or run natively as a host object:
-  scalino's `scalalib-retained.jar` (build step `03b`) is **not needed** with 3.10.0 and is not part of this build
-  (since 3.8 the published stdlib jar carries the TASTy; the fixtures in `test/fixtures/macro` call `List`, `Map`,
+  No separate stdlib jar with retained trees is needed (since 3.8 the published stdlib jar carries the TASTy; the fixtures in `test/fixtures/macro` call `List`, `Map`,
   `Vector`, `ArrayBuffer`, `groupBy`, `Regex`, `StringBuilder`, folds and string operations).
   JDK classes (`java.math.BigInteger`, `java.util.StringJoiner`, ...) have no TASTy: a macro that calls one that is
   not one of the interpreter's built-in intrinsics fails with "...there is no body to interpret".
@@ -107,7 +106,7 @@ Native targets and compares every output file (`.sjsir`, `.nir`, `.tasty`) with 
 | `semantics` | Double/Float/Long edge values, constant folding, Unicode: where the Scala.js runtime differs from the JVM's |
 | `macro` | `Macro_1` then `Use_2`: inline + quoted macros interpreted against stdlib code, `-Yretain-trees` in both steps |
 | `neg` | must fail with exit code 1 and the published compiler's diagnostics |
-| `scalino`, `scalino-same-run` | scalino's interpreter fixtures (separate compilation; macros used in their own run) |
+| `scalino`, `scalino-same-run` | interpreter fixtures taken from scalino's test suite (separate compilation; macros used in their own run); the name is kept in the golden unit names |
 | `pos` | the 112 single-file `tests/pos` sources (no special flags) named in `test/pos-sample.txt`, compiled one by one for the Scala.js target |
 | `load` | `basic`, `semantics`, `macro` and three `pos` files, each compiled 4 times at the same time: the outputs must equal the reference and each other |
 
@@ -149,7 +148,7 @@ The published compiler's outputs are cached in `target/ref-<fixtures hash>/` (us
 - No JVM bytecode: there is no `genBCode` (excluded in `build.sbt`), so no `-d` classes and no `.class` for macros;
   macros are interpreted. Compiler plugins other than the built-in Scala.js and Scala Native ones are not loaded
   (no class loading; `-Xplugin` only works for `nscplugin`, which is compiled in). Macro annotations are not supported by the interpreter.
-- The interpreter handles what scalino's patches cover; calls into JDK classes without an intrinsic fail (see above).
+- The interpreter covers what has been exercised, not everything; calls into JDK classes without an intrinsic fail (see above).
 - Native: Linux x86_64 only so far, built in Docker; the debug link is 79 MB; expansion of a macro runs on a
   dedicated 512 MB-stack thread (`HostCompat.runWithBigStack`).
 - Node: see `javalib-node/README.md` (read-only file access, writing plain files, reading zips; writing jars,
@@ -175,3 +174,10 @@ where applicable, against the goldens, with the canonical `java.base.jar`:
 Determinism: every unit is compiled 3 times (`basic`, `semantics`, `pos` goldens are written from two compiles) and `load` compiles
 4 times concurrently on every host; all outputs are identical. `docker/stress.sh 100` (the `macro` fixture, two steps, 100 times with the Native
 binary) was last run before the determinism fixes: 100 identical outputs, 0 hangs, 0 crashes (median 5.3 s per step).
+
+## Origin
+
+The macro tree interpreter, the patches that make dotc and Scala Native's `nir`/`nscplugin`/`util` sources
+portable (including the pure-Scala `SHA1.scala` and the `0001`, `0002` and `0004` patches under
+`vendor/scala-native/patches/`), and the `scalino*` test fixtures come from
+[lolgab/scalino](https://github.com/lolgab/scalino) (Apache-2.0).

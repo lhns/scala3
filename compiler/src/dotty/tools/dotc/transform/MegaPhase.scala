@@ -497,21 +497,9 @@ class MegaPhase(val miniPhases: Array[MiniPhase]) extends Phase {
   /** Does `phase` contain a redefinition of method `name`?
    *  (which is a method of MiniPhase)
    *
-   *  Reflection-free by design: unlike the JVM (which supports arbitrary
-   *  reflection over any class at runtime), Scala Native has no general
-   *  `Class#getDeclaredMethods` at all --
-   *  only the narrow, per-class, opt-in `@EnableReflectiveInstantiation`
-   *  mechanism, which doesn't cover this open-ended "every MiniPhase
-   *  subtype" pattern (see docs/findings.md, "Blocker A"). `cls.getName`/
-   *  `cls.getSuperclass` are ordinary Scala Native-supported Class
-   *  operations (real metadata, not reflection over members) and stay
-   *  unchanged; only the one unsupported call (`getDeclaredMethods`) is
-   *  replaced by a lookup into `MiniPhaseOverrides.declaredMethodNames`, a
-   *  build-time-generated table (see build/tools/GenMiniPhaseOverrides.java
-   *  and build/02b-gen-megaphase-overrides.sh) computed once, offline, via
-   *  real JVM reflection over the exact compiled classes this binary bakes
-   *  in -- functionally identical to the old runtime-reflective answer,
-   *  just computed ahead of time instead of on every compiler run.
+   *  Scala Native and Scala.js have no `Class#getDeclaredMethods`, so this looks up
+   *  `MiniPhaseOverrides.declaredMethodNames`, a table generated at build time by
+   *  reflection over the compiled classes (`portable/tools/GenMiniPhaseOverrides.java`).
    */
   private def defines(phase: MiniPhase, name: String) = {
     def hasRedefinedMethod(cls: Class[?]): Boolean =

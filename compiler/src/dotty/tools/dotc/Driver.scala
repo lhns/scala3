@@ -96,12 +96,8 @@ class Driver {
       fileNamesOrNone.map(fileNames =>
         MacroClassLoader.init(ictx)
         Positioned.init
-        // `-Yreporter <class>`'s reflective instantiation (`Class#getDeclaredConstructor`) is
-        // unsupported by this toolchain: Scala Native has no general reflection API (only the
-        // narrow, per-class opt-in `@EnableReflectiveInstantiation`, which doesn't cover an
-        // arbitrary user-named class), and even the *type* `java.lang.reflect.Constructor`
-        // doesn't link without a real JVM behind it. Same posture as `--compiler-plugin`
-        // (see docs/findings.md's "frontend-only smoke test" scoping).
+        // `-Yreporter <class>` needs reflective instantiation, which this compiler does not
+        // have (Scala Native and Scala.js cannot construct a class named at run time).
         if !ctx.settings.Yreporter.isDefault && ctx.settings.Yreporter.value != "help" then
           report.error(em"-Yreporter is not supported by this toolchain.")
         val files = fileNames.flatMap(ctx.getFile)

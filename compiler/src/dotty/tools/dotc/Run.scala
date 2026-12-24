@@ -521,11 +521,8 @@ extends ImplicitRunInfo, ConstraintRunInfo, cc.CaptureRunInfo {
 
   /** Shows progress if debugPrintProgress is true.
    *
-   *  The `Timer`/`TimerTask`-based periodic progress printer upstream is dropped: `debugPrintProgress`
-   *  is a hardcoded `false` `inline val` (this branch was already dead code, a debug-only feature
-   *  never enabled by any real build), and `java.util.Timer`/`TimerTask` need real JVM scheduling,
-   *  unsupported by this toolchain (no Scala Native port confirmed) regardless. See
-   *  docs/findings.md's "frontend-only smoke test" scoping.
+   *  Upstream's periodic `Timer` printer is dropped: it was dead code, and
+   *  `java.util.Timer` is not available on every host.
    */
   private def showProgress(proc: => Unit)(using Context): Unit = proc
 

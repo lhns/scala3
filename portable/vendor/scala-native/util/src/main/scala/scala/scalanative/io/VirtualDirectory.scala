@@ -46,8 +46,8 @@ sealed trait VirtualDirectory {
   def filesMatching(accept: String => Boolean): Seq[Path] =
     files.filter(path => accept(path.toString))
 
-  /** Last-modified time of the file at `path`, used by scalino's persistent
-   *  in-process NIR parse cache (ClassPath.Impl) to invalidate a single
+  /** Last-modified time of the file at `path`, so that an in-process NIR
+   *  parse cache (ClassPath.Impl) can invalidate a single
    *  cached Defn without a full directory rescan/reparse. For a jar entry
    *  this is the zip entry's own stored mtime, not the jar file's -- distinct
    *  entries in an unchanged jar never spuriously invalidate each other.

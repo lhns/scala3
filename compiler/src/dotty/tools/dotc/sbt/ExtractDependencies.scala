@@ -180,14 +180,8 @@ trait AbstractExtractDependenciesCollector(rec: DependencyRecorder) extends tpd.
         rec.addClassDependency(parent.tpe.classSymbol, depContext)
     }
 
-  // Upstream reflectively probes the real `xsbti.api.DependencyContext` (an
-  // external zinc enum, added a `DependencyByMacroExpansion` case only in
-  // later zinc releases) to stay compatible with older sbt/zinc on the
-  // classpath. `DependencyContext` here is this project's own local
-  // stand-in (see sbt/DependencyTypes.scala's own doc comment) -- it always
-  // has this case, and general reflection (`Class#getFields`) isn't
-  // supported by this toolchain anyway (see docs/findings.md's reflection
-  // findings) -- so this is statically always true.
+  // Upstream probes `xsbti.api.DependencyContext` reflectively for older zinc
+  // versions. The local stand-in (sbt/DependencyTypes.scala) always has the case.
   val allowsDependencyByMacroExpansion = true
 
   private def addMacroDependency(trees: List[Tree])(using Context): Unit =
