@@ -1,0 +1,87 @@
+// shadows compiler/src/dotty/tools/dotc/profile/Profiler.scala @ 9a42a69e1f688d9c4f66faefba897bd72d285be7
+package dotty.tools.dotc.profile
+
+import dotty.tools.dotc.core.Phases.Phase
+import dotty.tools.dotc.core.Contexts.*
+import dotty.tools.dotc.CompilationUnit
+import dotty.tools.dotc.core.Types.Type
+import dotty.tools.dotc.core.Symbols.Symbol
+import dotty.tools.dotc.report
+import dotty.tools.io.AbstractFile
+
+/** The JMX-based `-Yprofile-enabled` profiler needs a running JVM and is not built:
+ *  this always resolves to `NoOpProfiler`.
+ */
+object Profiler {
+  def apply()(using Context): Profiler =
+    if (ctx.settings.YprofileEnabled.value)
+      report.warning("-Yprofile-enabled is not supported by this toolchain (profiling needs a real JVM to introspect via JMX); proceeding without profiling.")
+    NoOpProfiler
+
+  final def NoOp: Profiler = NoOpProfiler
+
+  private[profile] val emptySnap: ProfileSnap = ProfileSnap(0, "", 0, 0, 0, 0, 0, 0, 0, 0)
+}
+
+private [profile] case class ProfileSnap(threadId: Long, threadName: String, snapTimeNanos : Long,
+                       idleTimeNanos:Long, cpuTimeNanos: Long, userTimeNanos: Long,
+                       allocatedBytes:Long, heapBytes:Long,
+                       totalClassesLoaded: Long, totalJITCompilationTime: Long)
+
+private opaque type TracedEventId <: String = String
+private object TracedEventId:
+  def apply(stringValue: String): TracedEventId = stringValue
+  final val Empty: TracedEventId = ""
+
+sealed trait Profiler {
+
+  def finished(): Unit
+
+  inline def onPhase[T](phase: Phase)(inline body: T): T =
+    val (event, snapshot) = beforePhase(phase)
+    try body
+    finally afterPhase(event, phase, snapshot)
+  protected final val EmptyPhaseEvent = (TracedEventId.Empty, Profiler.emptySnap)
+  protected def beforePhase(phase: Phase): (TracedEventId, ProfileSnap) = EmptyPhaseEvent
+  protected def afterPhase(event: TracedEventId, phase: Phase, profileBefore: ProfileSnap): Unit = ()
+
+  inline def onUnit[T](phase: Phase, unit: CompilationUnit)(inline body: T): T =
+    val event = beforeUnit(phase, unit)
+    try body
+    finally afterUnit(event)
+  protected def beforeUnit(phase: Phase, unit: CompilationUnit): TracedEventId = TracedEventId.Empty
+  protected def afterUnit(event: TracedEventId): Unit = ()
+
+  inline def onTypedDef[T](sym: Symbol)(inline body: T): T =
+    val event = beforeTypedDef(sym)
+    try body
+    finally afterTypedDef(event)
+   protected def beforeTypedDef(sym: Symbol): TracedEventId = TracedEventId.Empty
+   protected def afterTypedDef(token: TracedEventId): Unit = ()
+
+  inline def onImplicitSearch[T](pt: Type)(inline body: T): T =
+    val event = beforeImplicitSearch(pt)
+    try body
+    finally afterImplicitSearch(event)
+  protected def beforeImplicitSearch(pt: Type): TracedEventId  = TracedEventId.Empty
+  protected def afterImplicitSearch(event: TracedEventId): Unit = ()
+
+  inline def onInlineCall[T](inlineSym: Symbol)(inline body: T): T =
+    val event = beforeInlineCall(inlineSym)
+    try body
+    finally afterInlineCall(event)
+  protected def beforeInlineCall(inlineSym: Symbol): TracedEventId = TracedEventId.Empty
+  protected def afterInlineCall(event: TracedEventId): Unit = ()
+
+  inline def onCompletion[T](root: Symbol, associatedFileName: => Option[String])(inline body: T): T =
+    val (event, completionName) = beforeCompletion(root, associatedFileName)
+    try body
+    finally afterCompletion(event, completionName)
+  protected final val EmptyCompletionEvent = (TracedEventId.Empty, "")
+  protected def beforeCompletion(root: Symbol, associatedFileName: => Option[String]): (TracedEventId, String) = EmptyCompletionEvent
+  protected def afterCompletion(event: TracedEventId, completionName: String): Unit = ()
+}
+private [profile] object NoOpProfiler extends Profiler {
+  override def finished(): Unit = ()
+}
+
