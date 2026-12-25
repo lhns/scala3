@@ -41,7 +41,7 @@ private def write(matrix: Path, suite: String, results: List[(Unit_, Option[ujso
   val columns = kinds.filter(k => results.exists((u, r) => kind(u, r) == k))
   def row(name: String, rs: List[(Unit_, Option[ujson.Value])]) =
     s"| $name | ${rs.size} | ${columns.map(k => rs.count((u, r) => kind(u, r) == k)).mkString(" | ")} |"
-  val notes = results.flatMap(_._2).map(_("note").str).filter(_.nonEmpty).flatMap(_.split(" ")).groupBy(identity).map((k, v) => k -> v.size)
+  val notes = results.flatMap(_._2).filter(_("kind").str == "same").map(_("note").str).filter(_.nonEmpty).flatMap(_.split(" ")).groupBy(identity).map((k, v) => k -> v.size)
   val classes = results.collect { case (u, Some(r)) if r("kind").str != "same" => r("kind").str -> reason(u, r) }
     .groupBy(identity).map((k, v) => k -> v.size).toList.sortBy((k, n) => (-n, k))
   val md = List(
