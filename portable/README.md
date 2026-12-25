@@ -264,8 +264,67 @@ must fail with: `error` for a diagnostic that is meant to happen, `xfail` for a 
 
 The published compiler's outputs are cached in `target/ref-<fixtures hash>/` (used by `neg`, `wunused` and by `GOLDEN=write`); delete it to regenerate.
 
+### Sweep over `tests/`
+
+`test/sweep/` (scala-cli, Scala 3.10.0) compiles whole `tests/` directories with the published compiler and with
+`compilerJVM`, in one JVM (each compiler in its own class loader, recycled every 200 units), and compares the two:
+
+| Suite | Directories | Targets |
+| --- | --- | --- |
+| T1 | `tests/pos`, `tests/neg` | Scala.js |
+| T1n | the same | Scala Native (published with `nscplugin`) |
+| T3 | `tests/pos-macros`, `tests/neg-macros` | both |
+
+```
+test/fetch-jars.sh
+sbt "export compilerJVM/Runtime/fullClasspath" | tail -1 > target/jvm.cp
+test/sweep/run.sh --suite T3 --jobs 3        # also T1 (about 45 minutes on 16 cores) and T1n (75)
+test/sweep/run.sh --suite T1 --filter 'js/pos/i9967' --rerun --keep    # one unit; --keep leaves the outputs in target/sweep/work
+test/sweep/run.sh report                     # test/matrix/<suite>.md and .xfail from target/sweep
+```
+
+Results are one JSON file per unit in `target/sweep/<suite>/`; units that have one are skipped, so an interrupted
+run is resumed by starting it again (`--rerun` recompiles, `--budget SECONDS` stops cleanly, `--limit N --sample`
+spreads N units over the suite, `--jobs N` compiles N units at once). `SWEEP_XMX` is the heap (default 3g). Units are found as upstream's vulpix finds
+them: a file, or a directory compiled in the order of its `_N` suffixes, with the `//> using options` of each step's
+files and vulpix's flags that change what compiles (`-Wsafe-init` for `pos`, `-Xcheck-macros` for the macro suites,
+`-indent -Yno-deep-subtypes -Yno-double-bindings`). Unlike upstream it leaves out `-Ycheck:all`, `-Xsemanticdb`,
+`-Yforce-sbt-phases`, `-Xverify-signatures` and `-Xtarget`, and it does not check `// error` annotations or
+`.check` files: the published compiler is the reference. `-Yretain-trees` is added for our compiler in the macro
+suites and for units that mention `quoted`. Skipped: units with Java sources (there is no javac step), `// scalajs: --skip`
+(Scala.js), other target platforms and other compiler versions.
+
+The published compiler's classpath is the given `java.base.jar` and, unlike ours, also the modules of the JDK that
+runs it (the recorded matrices: Temurin 25 on Windows), so tests that use `java.desktop` and the like differ.
+
+Compared, in this order: whether it failed, the diagnostics (severity, message, file, line; as a multiset),
+`.tasty` bytes, and the `.sjsir`/`.nir` files; IR that differs in bytes is printed with its members sorted and
+without positions before it counts as different (note `ir-reordered` if the two are then equal). The kinds:
+
+| Kind | Meaning |
+| --- | --- |
+| `same` | equal; in `neg` also when both fail with the same diagnostics (note `both-fail`) |
+| `diag-diff`, `exit-diff` | other diagnostics; one fails and the other does not |
+| `tasty-diff`, `ir-diff` | other output; note `same-names`: the two name tables hold the same names, so most likely only the order differs |
+| `ours-crash` | our compiler threw or did not finish |
+| `published-fails` | nothing to compare: the published compiler threw, or a `pos` unit that both reject alike |
+| `skipped`, `not-run` | see above |
+
+`test/matrix/<suite>.md` has the counts, `test/matrix/<suite>.xfail` every other unit with its reason class, from
+the rules in `test/sweep/reasons.txt`.
+
+Not everything is stable from run to run. A reused compiler orders some members by what it compiled before (the name
+table is global), and the published compiler by identity hashes, so `tasty-diff` units with `same-names`, the
+`order-dependent-choice` class and the `ir-reordered` notes change between runs: compare a new matrix with the old one
+unit by unit, and rerun a changed unit alone (`--filter`, `--rerun`, which starts a fresh compiler) before reading it as a
+change of behaviour. The T3 kinds were identical over two runs; in T1, rerunning the units that differed turned about a
+sixth of them into `same`.
+
 ## Known limits
 
+- The sweep's reason classes (`test/matrix/*.xfail`) list what is known to differ, mostly in macros: missing
+  interpreter intrinsics and checks, other trees in expansions, and another order of members.
+- TASTy records the source files of macro-built trees relative to the working directory, not to `-sourceroot`.
 - No JVM bytecode: `GenBCode` is a stub, so there are no `-d` classes and no `.class` files for macros;
   macros are interpreted.
 - No compiler plugins besides the built-in Scala.js and Scala Native ones: `-Xplugin` loads nothing
