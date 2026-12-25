@@ -114,7 +114,9 @@ class Sweep(o: Options):
         if x == y then ""
         else s"only ours:\n${x.diff(y).take(5).map(_.take(600)).mkString("\n")}\nonly published:\n${y.diff(x).take(5).map(_.take(600)).mkString("\n")}"
       if a.errors != b.errors then Verdict("exit-diff", s"ours ${if a.errors then "failed" else "passed"}\n$diagDiff")
-      else if diagDiff.nonEmpty then Verdict("diag-diff", diagDiff)
+      else if diagDiff.nonEmpty then
+        def messages(l: List[Diag]) = l.map(d => (d.level, d.message)).sortBy(_.toString)
+        Verdict("diag-diff", diagDiff, if messages(da) == messages(db) then "positions-only" else "")
       else
         val note = if da.map(_.toString) != db.map(_.toString) then "diag-order " else ""
         // a pos unit that both reject with the same diagnostics compares nothing

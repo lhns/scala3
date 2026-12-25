@@ -1,1 +1,21 @@
-# class<TAB>regex over "kind unit note diff" (first match wins); see Report.scala
+# class<TAB>regex over "kind unit note\ndiff" (first match wins); see Report.scala. (?s) lets . cross lines.
+# ours fixes these, upstream 3.10.0 does not (portable/README.md, "What differs from upstream")
+upstream-fix	opaque-behind-alias|quote-inlined-from-other-file
+# portable stubs the semanticdb phases
+no-semanticdb	(?s)^(tasty|diag)-diff.*semanticdb
+# a JDK method or reflect API member the interpreter has no built-in for
+interpreter-missing-intrinsic	(?s)no built-in intrinsic exists
+# macros used in the run that defines them: the published compiler reports a cycle, ours interprets them
+same-run-macro	(?s)^exit-diff.*only published:.*Cyclic macro dependencies
+ours-crash	^ours-crash
+interpreter-stack-overflow	(?s)Stack overflow in the compiler
+# the published compiler rejects what the interpreter lets through (scope, privateWithin, member checks...)
+interpreter-missing-check	(?s)^exit-diff \S+ \S*\nours passed
+# the interpreted expansion fails -Xcheck-macros or in the interpreter; the published one does not
+interpreter-failure	(?s)^exit-diff \S+ \S*\nours failed
+macro-error-position	^diag-diff \S+ positions-only
+macro-error-message	(?s)^diag-diff \S*-macros/.*(While expanding a macro|Failed to evaluate|Exception occurred|macro interpreter|Malformed tree)
+macro-diagnostics	^diag-diff \S*-macros/
+# the interpreter builds the expanded trees itself (positions, Inlined/Ident/Select shapes, type sharing)
+expanded-tree-differs	^(tasty|ir)-diff \S*-macros/
+member-order	^tasty-diff \S+ same-names

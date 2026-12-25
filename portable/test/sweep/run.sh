@@ -18,6 +18,7 @@ if [[ "$(cat "$BUILD/stamp" 2>/dev/null)" != "$stamp" ]]; then
     --workspace "$(native "$BUILD")" 2>"$BUILD/compile.log" | tail -1 > "$BUILD/classpath" || { cat "$BUILD/compile.log" >&2; exit 1; }
   echo "$stamp" > "$BUILD/stamp"
 fi
+cd "$ROOT"  # vulpix runs in the repository root; relative source paths must mean the same there
 MAIN=sweep.sweepMain
 if [[ "${1:-}" == report ]]; then MAIN=sweep.reportMain; shift; fi
 rc=3
