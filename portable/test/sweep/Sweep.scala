@@ -5,7 +5,7 @@ import scala.jdk.CollectionConverters.*
 
 case class Options(
   suite: String = "T1", root: Path = Paths.get("."), limit: Int = 0, filter: String = "", rerun: Boolean = false,
-  keep: Boolean = false, recycle: Int = 200, timeout: Int = 180, budget: Int = 0, jobs: Int = 1, sample: Boolean = false, out: String = "")
+  keep: Boolean = false, recycle: Int = 200, timeout: Int = 180, runTimeout: Int = 30, budget: Int = 0, jobs: Int = 1, sample: Boolean = false, out: String = "")
 
 /** Exit codes: 0 done (or budget spent), 3 restart me (a compile hung or ran out of memory), 2 usage. */
 @main def sweepMain(args: String*): Unit =
@@ -21,6 +21,7 @@ case class Options(
     case "--keep" :: r => parse(r, o.copy(keep = true))
     case "--recycle" :: v :: r => parse(r, o.copy(recycle = v.toInt))
     case "--timeout" :: v :: r => parse(r, o.copy(timeout = v.toInt))
+    case "--run-timeout" :: v :: r => parse(r, o.copy(runTimeout = v.toInt))
     case "--budget" :: v :: r => parse(r, o.copy(budget = v.toInt))
     case "--jobs" :: v :: r => parse(r, o.copy(jobs = v.toInt))
     case x :: _ => sys.error(s"unknown argument $x")
@@ -45,6 +46,7 @@ class Sweep(o: Options):
   private val sep = java.io.File.pathSeparator
 
   private case class Compiled(result: Result, out: List[Path], ms: Long)
+  private val isRun = o.suite == "T2"
 
   private def flags(u: Unit_, options: List[String], isOurs: Boolean, classpath: List[Path], dest: Path): List[String] =
     val target = u.target match
@@ -53,7 +55,7 @@ class Sweep(o: Options):
     // the flags upstream's CompilationTests give these directories, without the -Y checks that only cost time
     val dirFlags = u.dir match
       case "pos" => List("-Wsafe-init")
-      case "pos-macros" | "neg-macros" => List("-Xcheck-macros")
+      case "pos-macros" | "neg-macros" | "run-macros" => List("-Xcheck-macros")
       case _ => Nil
     List("-color:never", "-javabootclasspath", jars.resolve("java.base.jar").toString, "-classpath", classpath.mkString(sep),
       "-d", dest.toString, "-Xearly-tasty-output", dest.toString, "-sourceroot", root.toString,
@@ -144,6 +146,48 @@ class Sweep(o: Options):
           else if irs.nonEmpty || sets.nonEmpty then Verdict("ir-diff", s"$sets${irs.size} files\n${irs.take(3).mkString("\n")}")
           else Verdict("same", "", note + (if differing.nonEmpty then "ir-reordered" else ""))
 
+  /** The IR files that differ after normalizing: where a run failure of ours comes from. */
+  private def irHint(p: Compiled, q: Compiled): String =
+    val (fa, fb) = (files(p.out), files(q.out))
+    val ir = (fa.keySet ++ fb.keySet).toList.sorted.filter(_.endsWith(".sjsir"))
+    val missing = ir.filterNot(k => fa.contains(k) && fb.contains(k))
+    val differing = ir.filter(k => fa.contains(k) && fb.contains(k)).flatMap: k =>
+      if java.util.Arrays.equals(Files.readAllBytes(fa(k)), Files.readAllBytes(fb(k))) then None
+      else
+        val (x, y) = (Normalize(fa(k)), Normalize(fb(k)))
+        Option.when(x != y)(s"$k ${firstDiff(x, y)}")
+    if missing.isEmpty && differing.isEmpty then "IR: same"
+    else s"IR: ${differing.size} files differ${if missing.isEmpty then "" else s", only in one: ${missing.take(5)}"}\n${differing.take(3).mkString("\n")}"
+
+  /** T2: each compiler's output is linked and run; a unit the published compiler cannot pass is excluded. */
+  private def runTest(runners: (Runner, Runner), u: Unit_, p: Compiled, q: Compiled, pDir: Path, qDir: Path): Verdict =
+    def outcome(c: Compiled, runner: Runner, dir: Path): Option[Failed] =
+      val r = c.result
+      if r.crash.isDefined then Some(Failed("compile", r.crash.get, r.crash.get.startsWith("timeout after")))
+      else if r.errors then
+        Some(Failed("compile", r.diags.filter(_.level == 2).map(d => normalizeDiag(d, dir).toString.take(600)).take(5).mkString("\n")))
+      else runner(c.out.reverse, dir, u.compliant, u.check, o.runTimeout)._1
+    var oursDone: Either[Throwable, Option[Failed]] = Left(IllegalStateException("our link and run did not finish"))
+    val link: Runnable = () => oursDone = try Right(outcome(p, runners._1, pDir)) catch case e: Throwable => Left(e)
+    val other = Thread(null, link, "link-ours", 64L << 20)
+    other.start()
+    val published = outcome(q, runners._2, qDir)
+    other.join()
+    val ours = oursDone.fold(e => throw e, identity)
+    published match
+      case Some(f) =>
+        Verdict("published-fails", s"${f.stage}: ${f.detail}", if ours.isEmpty then "ours-passes" else "")
+      case None => ours match
+        case None =>
+          val differs = u.check.isEmpty && printed(pDir) != printed(qDir)
+          Verdict("pass", "", if differs then "differs-from-published" else "")
+        case Some(f) =>
+          val kind = if f.timeout then "timeout" else if f.stage == "output" then "output-diff" else s"ours-${f.stage}-fail"
+          Verdict(kind, s"${f.detail}\n${if f.stage == "compile" then "" else irHint(p, q)}")
+
+  private def printed(dir: Path): String =
+    List("stderr", "stdout").map(dir.resolve).filter(Files.exists(_)).map(Discovery.read(_).take(100000)).mkString
+
   private def delete(p: Path): Unit =
     if Files.exists(p) then
       val s = Files.walk(p)
@@ -166,12 +210,13 @@ class Sweep(o: Options):
     @volatile var status = 0
     def worker(): Unit =
       val compilers = Pair_(Compiler("published", publishedCp), Compiler("ours", oursCp))
+      lazy val runners = (Runner(userCp("js")), Runner(userCp("js")))
       var mine = 0
       var i = next.getAndIncrement()
       while status == 0 && i < todo.size && (o.budget == 0 || System.currentTimeMillis - start < o.budget * 1000L) do
         if mine > 0 && mine % o.recycle == 0 then { compilers.published.recycle(); compilers.ours.recycle() }
         mine += 1
-        if runUnit(compilers, todo(i), work.resolve(i.toString)) then status = 3
+        if runUnit(compilers, runners, todo(i), work.resolve(i.toString)) then status = 3
         val n = done.incrementAndGet()
         if n % 50 == 0 then
           val rt = Runtime.getRuntime
@@ -188,7 +233,7 @@ class Sweep(o: Options):
     status
 
   /** Compiles and compares one unit and writes its result; true if this JVM has to be restarted. */
-  private def runUnit(compilers: Pair_, u: Unit_, dir: Path): Boolean =
+  private def runUnit(compilers: Pair_, runners: => (Runner, Runner), u: Unit_, dir: Path): Boolean =
     delete(dir)
     val (pDir, qDir) = (dir.resolve("ours"), dir.resolve("published"))
     var msP, msQ = 0L
@@ -210,12 +255,13 @@ class Sweep(o: Options):
         log = Console.captured
         fatal = p.nn.result.fatal || q.nn.result.fatal
         errors = p.nn.result.errors
-        compare(compilers.published, u, p.nn, q.nn, pDir, qDir)
+        if isRun then runTest(runners, u, p.nn, q.nn, pDir, qDir)
+        else compare(compilers.published, u, p.nn, q.nn, pDir, qDir)
       catch case e: Throwable =>
         fatal ||= e.isInstanceOf[OutOfMemoryError]
         Verdict("harness-error", s"$e\n${e.getStackTrace.take(10).mkString("\n")}")
     val json = ujson.Obj(
-      "unit" -> u.id, "kind" -> verdict.kind, "status" -> (if verdict.kind == "same" then "pass" else if verdict.kind == "published-fails" then "excluded" else "fail"),
+      "unit" -> u.id, "kind" -> verdict.kind, "status" -> (if verdict.kind == "same" || verdict.kind == "pass" then "pass" else if verdict.kind == "published-fails" then "excluded" else "fail"),
       "note" -> verdict.note.trim, "errors" -> errors, "diff" -> verdict.diff.take(4000), "ms" -> msP.toInt, "publishedMs" -> msQ.toInt)
     if verdict.kind == "ours-crash" && log.nonEmpty then json("log") = log.take(2000)
     val file = resultFile(u)
@@ -223,6 +269,6 @@ class Sweep(o: Options):
     val tmp = file.resolveSibling(file.getFileName.toString + ".tmp")
     Files.writeString(tmp, ujson.write(json, indent = 1))
     Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING)
-    if verdict.kind != "same" then out.println(s"${verdict.kind} ${u.id} (${msP}ms/${msQ}ms)")
+    if verdict.kind != "same" && verdict.kind != "pass" then out.println(s"${verdict.kind} ${u.id} (${msP}ms/${msQ}ms)")
     if !o.keep then delete(dir)
     fatal

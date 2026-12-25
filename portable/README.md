@@ -281,12 +281,14 @@ The published compiler's outputs are cached in `target/ref-<fixtures hash>/` (us
 ### Sweep over `tests/`
 
 `test/sweep/` (scala-cli, Scala 3.10.0) compiles whole `tests/` directories with the published compiler and with
-`compilerJVM`, in one JVM (each compiler in its own class loader, recycled every 200 units), and compares the two:
+`compilerJVM`, in one JVM (each compiler in its own class loader, recycled every 200 units), and compares the two
+(T2: runs what each produces):
 
 | Suite | Directories | Targets |
 | --- | --- | --- |
 | T1 | `tests/pos`, `tests/neg` | Scala.js |
 | T1n | the same | Scala Native (published with `nscplugin`) |
+| T2 | `tests/run`, `tests/run-macros` | Scala.js, linked and run with node |
 | T3 | `tests/pos-macros`, `tests/neg-macros` | both |
 
 ```
@@ -294,6 +296,7 @@ test/fetch-jars.sh
 sbt "export compilerJVM/Runtime/fullClasspath" | tail -1 > target/jvm.cp
 test/sweep/run.sh --suite T3 --jobs 3        # also T1 (about 45 minutes on 16 cores) and T1n (75)
 test/sweep/run.sh --suite T1 --filter 'js/pos/i9967' --rerun --keep    # one unit; --keep leaves the outputs in target/sweep/work
+test/sweep/run.sh --suite T2 --jobs 2        # needs node; --run-timeout SECONDS (default 30)
 test/sweep/run.sh report                     # test/matrix/<suite>.md and .xfail from target/sweep
 ```
 
@@ -311,7 +314,20 @@ suites and for units that mention `quoted`. Skipped: units with Java sources (th
 The published compiler's classpath is the given `java.base.jar` and, unlike ours, also the modules of the JDK that
 runs it (the recorded matrices: Temurin 25 on Windows), so tests that use `java.desktop` and the like differ.
 
-Compared, in this order: whether it failed, the diagnostics (severity, message, file, line; as a multiset),
+**T2** links each compiler's output as upstream's `ScalaJSCompilationTests` does (linker 1.22.0 with `checkIR`,
+`Test.main`, a plain script; compliant semantics under `// scalajs: --compliant-semantics`) against the published
+3.10.0 libraries, runs it with `node` in the unit's work directory, and compares stderr followed by stdout with
+`<unit>.scala-js.check` or `<unit>.check`, as vulpix does; without one the unit only has to exit normally (note
+`differs-from-published` if it prints something else). `run-macros` gets `-Xcheck-macros`; upstream does not run it on
+Scala.js, so it has no `--skip` tags. Kinds:
+
+| Kind | Meaning |
+| --- | --- |
+| `pass` | ours compiles, links, runs and matches |
+| `published-fails` | the published compiler's output does not pass (the diff starts with the stage: `compile`, `link`, `run`, `output`), so the unit is excluded |
+| `ours-compile-fail`, `ours-link-fail`, `ours-run-fail`, `output-diff`, `timeout` | only ours fails, at this stage; the diff ends with the `.sjsir` files that differ from the published compiler's |
+
+The sweeps T1, T1n and T3 compare the two compilers' outputs instead. Compared, in this order: whether it failed, the diagnostics (severity, message, file, line; as a multiset),
 `.tasty` bytes, and the `.sjsir`/`.nir` files; IR that differs in bytes is printed with its members sorted and
 without positions before it counts as different (note `ir-reordered` if the two are then equal). The kinds:
 
