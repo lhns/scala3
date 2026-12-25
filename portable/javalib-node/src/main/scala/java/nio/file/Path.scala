@@ -119,10 +119,11 @@ private[java] final class NodePath(val root: String, val names: Array[String]) e
       new NodePath("", Array.fill(names.length - i)("..") ++ o.names.drop(i))
     case _ => throw new ClassCastException
 
-  // `file:///dir`, where File.toURI gives `file:/dir`
+  // `file:///dir`, where File.toURI gives `file:/dir`; on POSIX the JDK also encodes what is not ASCII
   def toUri(): URI =
     val uri = new File(toAbsolutePath().toString()).toURI()
-    new URI(uri.getScheme, "", uri.getPath, null, null)
+    val full = new URI(uri.getScheme, "", uri.getPath, null, null)
+    if Fs.separatorChar == '/' then new URI(full.toASCIIString) else full
   def toAbsolutePath(): Path = if isAbsolute() then this else parse(Fs.absolute(toString()))
   def toRealPath(options: Array[LinkOption]): Path = parse(Fs.realpath(toString()))
   def toFile(): File = new File(toString())
