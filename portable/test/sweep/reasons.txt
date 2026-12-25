@@ -9,10 +9,11 @@ published-stdlib-type-repr	^published-fails js/run-macros/(tasty-extractors-|typ
 quote-pattern-with-statements	^\S+ js/run-macros/(pattern-scope-extrusion|i17105b?|i17905|quoted-pattern-type) 
 explicit-printer-ignored	^\S+ js/run-macros/(exports|i5119b?|tasty-argument-tree-1|tasty-definitions-[23]|tasty-extractors-(3|owners)|tasty-load-tree-[12]) 
 explicit-printer-ignored	^ours-compile-fail js/run/i22649
+explicit-printer-ignored	^ours-run-fail js/run-macros/(i6270|type-show) 
 quote-pattern-poly-function	^\S+ js/run-macros/quote-match-poly-function-
 exprmap-does-not-transform	^output-diff js/run-macros/expr-map-1 
 quoted-value-of-non-constant	^output-diff js/run-macros/quoted-matching-docs
-reflect-type-or-show-differs	^(output-diff|ours-run-fail) js/run-macros/(i12392|i12417b|i18283|i22395|i6270|type-show|simple-interpreter) 
+reflect-type-or-show-differs	^(output-diff|ours-run-fail) js/run-macros/(i12392|i12417b|i18283|i22395|simple-interpreter) 
 interpreter-exprimpl-matcherror	(?s)^ours-compile-fail js/run.*MatchError: scala\.quoted\.runtime\.impl\.ExprImpl
 interpreter-function-as-expr	(?s)^ours-compile-fail js/run.*InterpretedFn1 cannot be cast
 interpreter-missing-intrinsic	(?s)^ours-compile-fail js/run.*no built-in intrinsic exists

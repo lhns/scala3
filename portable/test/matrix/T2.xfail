@@ -49,7 +49,7 @@ js/run-macros/i4947f published-fails js-stack-trace-format
 js/run-macros/i5119 output-diff explicit-printer-ignored
 js/run-macros/i5119b output-diff explicit-printer-ignored
 js/run-macros/i5533b published-fails js-unit-prints-undefined
-js/run-macros/i6270 ours-run-fail reflect-type-or-show-differs
+js/run-macros/i6270 ours-run-fail explicit-printer-ignored
 js/run-macros/i7048 ours-compile-fail interpreter-function-as-expr
 js/run-macros/i8007 published-fails js-unit-prints-undefined
 js/run-macros/i9206 ours-compile-fail interpreter-matcherror
@@ -105,5 +105,5 @@ js/run-macros/tasty-implicit-fun-context-2 ours-compile-fail interpreter-functio
 js/run-macros/tasty-load-tree-1 output-diff explicit-printer-ignored
 js/run-macros/tasty-load-tree-2 output-diff explicit-printer-ignored
 js/run-macros/type-print published-fails published-stdlib-type-repr
-js/run-macros/type-show ours-run-fail reflect-type-or-show-differs
+js/run-macros/type-show ours-run-fail explicit-printer-ignored
 js/run/i22649 ours-compile-fail explicit-printer-ignored

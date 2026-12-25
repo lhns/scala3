@@ -84,4 +84,4 @@ object Runner:
     val i = actual.zipAll(expected, null, null).indexWhere((a, e) => a == null || e == null || !matches(a, e))
     Option.when(i >= 0):
       def at(l: Vector[String]) = l.lift(i).fold("<end>")(_.take(300))
-      s"line $i of ${actual.size} (check has ${expected.size})\n  ours: ${at(actual)}\n  check: ${at(expected)}"
+      s"line $i of ${actual.size} (check has ${expected.size})\n  actual: ${at(actual)}\n  check: ${at(expected)}"
