@@ -8,14 +8,16 @@ import scala.jdk.CollectionConverters.*
  */
 case class Step(files: List[Path], options: List[String])
 
-/** `skip` is why the unit is not compiled at all. */
-case class Unit_(target: String, dir: String, name: String, steps: List[Step], retain: Boolean, skip: Option[String] = None):
+/** `skip` is why the unit is not compiled at all; `check` and `compliant` matter for run tests. */
+case class Unit_(target: String, dir: String, name: String, steps: List[Step], retain: Boolean, skip: Option[String] = None,
+    check: Option[Path] = None, compliant: Boolean = false):
   def id = s"$target/$dir/$name"
 
 object Discovery:
   val dirs = Map(
     "T1" -> (List("js"), List("pos", "neg")),
     "T1n" -> (List("native"), List("pos", "neg")),
+    "T2" -> (List("js"), List("run", "run-macros")),
     "T3" -> (List("js", "native"), List("pos-macros", "neg-macros")))
 
   def units(root: Path, suite: String): List[Unit_] =
@@ -52,7 +54,10 @@ object Discovery:
         // like vulpix, a step is compiled with the options of its own files
         val steps = kept.groupBy((f, _) => ordinal(f)).toList.sortBy(_._1).map((_, fs) => Step(fs.map(_._1), fs.flatMap(_._2.options)))
         val retain = dir.endsWith("-macros") || kept.exists((f, _) => read(f).contains("quoted"))
-        List(Unit_(target, dir, name, steps, retain))
+        val base = name.stripSuffix(".scala")
+        val check = List(s"$base.scala-js.check", s"$base.check").map(p.resolveSibling(_)).find(Files.exists(_))
+        val compliant = heads.exists((_, h) => h.compliant)
+        List(Unit_(target, dir, name, steps, retain, check = check, compliant = compliant))
 
   private def ordinal(f: Path): Int =
     val n = f.getFileName.toString
@@ -60,7 +65,7 @@ object Discovery:
 
   def read(f: Path): String = new String(Files.readAllBytes(f), "UTF-8")
 
-  private case class Header(options: List[String], platform: Option[String], scalajsSkip: Boolean)
+  private case class Header(options: List[String], platform: Option[String], scalajsSkip: Boolean, compliant: Boolean)
 
   /** The leading comment lines: `//> using ...` directives, and `// scalajs: --skip` in the first ten lines. */
   private def header(f: Path): Header =
@@ -79,7 +84,8 @@ object Discovery:
         case "using" :: "target.platform" :: p :: _ => platform = Some(p)
         case _ =>
     val skip = lines.take(10).exists(_.matches("(?i).*// ?scalajs:.*--skip.*"))
-    Header(options, platform, skip)
+    val compliant = lines.take(10).exists(_.matches("(?i).*// ?scalajs:.*--compliant-semantics.*"))
+    Header(options, platform, skip, compliant)
 
   def tokenize(s: String): List[String] =
     val out = List.newBuilder[String]

@@ -1,4 +1,28 @@
 # class<TAB>regex over "kind unit note\ndiff" (first match wins); see Report.scala. (?s) lets . cross lines.
+# T2, why the published compiler's output does not pass (excluded)
+js-prints-double-without-point	(?s)^published-fails js/run.*check: (\d+)\.0\b
+js-unit-prints-undefined	(?s)^published-fails js/run.*check: (Result: )?\(\)
+js-stack-trace-format	^published-fails js/run-macros/i4947[ef] 
+jdk-api-not-in-scalajs	(?s)^published-fails js/run.*\nlink: 
+published-stdlib-type-repr	^published-fails js/run-macros/(tasty-extractors-|type-print )
+# T2, only ours fails. Confirmed with minimal macros: quote patterns with statements before the hole never match; show ignores an explicit Printer
+quote-pattern-with-statements	^\S+ js/run-macros/(pattern-scope-extrusion|i17105b?|i17905|quoted-pattern-type) 
+explicit-printer-ignored	^\S+ js/run-macros/(exports|i5119b?|tasty-argument-tree-1|tasty-definitions-[23]|tasty-extractors-(3|owners)|tasty-load-tree-[12]) 
+explicit-printer-ignored	^ours-compile-fail js/run/i22649
+explicit-printer-ignored	^ours-run-fail js/run-macros/(i6270|type-show) 
+quote-pattern-poly-function	^\S+ js/run-macros/quote-match-poly-function-
+exprmap-does-not-transform	^output-diff js/run-macros/expr-map-1 
+quoted-value-of-non-constant	^output-diff js/run-macros/quoted-matching-docs
+reflect-type-or-show-differs	^(output-diff|ours-run-fail) js/run-macros/(i12392|i12417b|i18283|i22395|simple-interpreter) 
+interpreter-exprimpl-matcherror	(?s)^ours-compile-fail js/run.*MatchError: scala\.quoted\.runtime\.impl\.ExprImpl
+interpreter-function-as-expr	(?s)^ours-compile-fail js/run.*InterpretedFn1 cannot be cast
+interpreter-missing-intrinsic	(?s)^ours-compile-fail js/run.*no built-in intrinsic exists
+interpreter-xcheck-malformed-tree	(?s)^ours-compile-fail js/run.*Malformed tree
+interpreter-uninterpretable-tree	(?s)^ours-compile-fail js/run.*could not be interpreted
+interpreter-assertion	(?s)^ours-compile-fail js/run.*AssertionError
+interpreter-matcherror	(?s)^ours-compile-fail js/run.*MatchError
+quote-pattern-not-matched	^ours-compile-fail js/run-macros/quote-matcher-symantics-
+interpreter-other-expansion	^ours-compile-fail js/run
 published-fails	^published-fails
 # java.base is all the portable build reads of the JDK; the published compiler also sees the running JDK's modules
 needs-other-jdk-modules	(?s)^(exit|diag)-diff \S+/(pos|neg)/.*(is not a member of (java|javax)\b|Not found: type Accessible|did you mean IO\?|is not a member of Object|package org is not a value)
