@@ -149,6 +149,23 @@ lazy val javalibNode = project.in(file("javalib-node"))
     scalacOptions ++= Seq("-language:implicitConversions", "-deprecation")
   )
 
+// The conformance program for javalib-node (javalib-node/test/run.sh): one source, built for the JVM (the
+// reference) and for Node.
+def javalibTest(platform: String) = Seq(
+  target := portableDir / "target/javalib-test" / platform,
+  Compile / unmanagedSources := Seq(portableDir / "javalib-node/test/Conformance.scala")
+)
+lazy val javalibTestJVM = project.in(file("target/javalib-test/jvm-project")).settings(javalibTest("jvm"))
+lazy val javalibTestJS = project.in(file("target/javalib-test/js-project"))
+  .enablePlugins(ScalaJSPlugin)
+  .dependsOn(javalibNode)
+  .settings(javalibTest("js"))
+  .settings(
+    scalaJSUseMainModuleInitializer := true,
+    Compile / fastLinkJS / scalaJSLinkerOutputDirectory := portableDir / "target/javalib-test/js/linked",
+    scalaJSLinkerConfig ~= { _.withModuleKind(ModuleKind.CommonJSModule) }
+  )
+
 lazy val compiler = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .crossType(CrossType.Full)
   .in(file("compiler"))

@@ -10,7 +10,6 @@ class FileInputStream(file: File) extends InputStream:
     if !file.isFile() then throw new FileNotFoundException(file.getPath() + (if file.exists() then " (Is a directory)" else " (No such file or directory)"))
     else Fs.readFile(file.getPath())
   private var pos = 0
-  private var markPos = 0
 
   override def read(): Int =
     if pos >= bytes.length then -1 else { val b = bytes(pos) & 0xff; pos += 1; b }
@@ -27,7 +26,4 @@ class FileInputStream(file: File) extends InputStream:
     val k = math.max(0L, math.min(n, (bytes.length - pos).toLong)).toInt
     pos += k
     k
-  override def markSupported(): Boolean = true
-  override def mark(readlimit: Int): Unit = markPos = pos
-  override def reset(): Unit = pos = markPos
   override def close(): Unit = ()

@@ -11,24 +11,22 @@ class File private (private val path: String, unused: Unit) extends Comparable[F
   def this(parent: File, child: String) = this(File.join(if parent == null then null else parent.path, child), ())
 
   def getPath(): String = path
-  def getName(): String = path.substring(path.lastIndexOf(File.separatorChar) + 1)
+  def getName(): String =
+    path.substring(math.max(path.lastIndexOf(File.separatorChar) + 1, Fs.prefixLength(path)))
   def getParent(): String =
     val i = path.lastIndexOf(File.separatorChar)
-    // the root of a drive keeps its separator: `C:\foo`'s parent is `C:\`, and `C:\` has none
-    if i == 2 && File.separatorChar == '\\' && path.charAt(1) == ':' then (if path.length > 3 then path.substring(0, 3) else null)
-    else if i > 0 then path.substring(0, i)
-    else if i == 0 && path.length > 1 then path.substring(0, 1)
+    val root = Fs.prefixLength(path)
+    // the root keeps its separator: `C:\foo`'s parent is `C:\`, and `C:\` has none
+    if i >= root then path.substring(0, i)
+    else if root > 0 && path.length > root then path.substring(0, root)
     else null
   def getParentFile(): File = getParent() match
     case null => null
     case p => new File(p)
   def isAbsolute(): Boolean = Fs.isAbsolute(path)
-  def getAbsolutePath(): String =
-    if isAbsolute() then path
-    else if path.isEmpty then Fs.cwd
-    else File.join(Fs.cwd, path)
+  def getAbsolutePath(): String = Fs.absolute(path)
   def getAbsoluteFile(): File = new File(getAbsolutePath())
-  def getCanonicalPath(): String = if exists() then Fs.realpath(path) else getAbsolutePath()
+  def getCanonicalPath(): String = if exists() then Fs.realpath(path) else Fs.normalizeAbsolute(getAbsolutePath())
   def getCanonicalFile(): File = new File(getCanonicalPath())
 
   def exists(): Boolean = Fs.exists(path)
@@ -62,11 +60,11 @@ class File private (private val path: String, unused: Unit) extends Comparable[F
     val withSlash = (if isDirectory() && !abs.endsWith("/") then abs + "/" else abs)
     new URI("file", null, if withSlash.startsWith("/") then withSlash else "/" + withSlash, null)
 
-  override def compareTo(other: File): Int = path.compareTo(other.path)
+  override def compareTo(other: File): Int = Fs.compare(path, other.path)
   override def equals(other: Any): Boolean = other match
-    case f: File => path == f.path
+    case f: File => Fs.same(path, f.path)
     case _ => false
-  override def hashCode(): Int = path.hashCode ^ 1234321
+  override def hashCode(): Int = Fs.hash(path) ^ 1234321
   override def toString(): String = path
 
   private def attempt(body: => Unit): Boolean =

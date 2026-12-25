@@ -213,6 +213,8 @@ docker/build-native.sh                    # Native: builds, then smokes in the c
 test/run.sh native                        # smoke the already built Native binary again
 test/run.sh docker-node docker-jvm        # the Node and JVM builds on Linux, in the container
 docker/stress.sh 100                      # Native: 100 macro compiles
+test/env.sh                               # outputs do not depend on the surroundings (JVM and Node, here)
+javalib-node/test/run.sh                  # javalib-node behaves as the JDK does
 ```
 
 `test/run.sh` runs `test/smoke.sh`; `DOTC=<launcher> test/smoke.sh` does the same for any other dotc.
@@ -228,10 +230,22 @@ Native targets and compares every output file (`.sjsir`, `.nir`, `.tasty`) with 
 | `macro` | `Macro_1` then `Use_2`: inline + quoted macros interpreted against stdlib code, `-Yretain-trees` in both steps |
 | `annot-throws` | a macro annotation that throws: the error must carry the thrown message |
 | `neg` | must fail with exit code 1 and the published compiler's diagnostics, including an import suggestion |
+| `errors` | a diagnostic, no crash or hang: missing classpath entry, truncated and non-TASTy `.tasty`, an expression beyond the recursion limit (as the published compiler), a macro without `-Yretain-trees`, a throwing and a diverging macro |
 | `wunused` | like `neg`: `-Wunused` on patterns over `quotes.reflect` extractors |
 | `scalino`, `scalino-same-run` | interpreter fixtures taken from scalino's test suite (separate compilation; macros used in their own run); the name is kept in the golden unit names |
 | `pos` | the 112 single-file `tests/pos` sources (no special flags) named in `test/pos-sample.txt`, compiled one by one for the Scala.js target |
 | `load` | `basic`, `semantics`, `macro` and three `pos` files, each compiled 4 times at the same time: the outputs must equal the reference and each other |
+
+**Environment.** `test/env.sh` compiles `basic`, `macro` and a `tests/pos` file for both targets on the JVM and Node
+under changed surroundings (a `-sources.jar` next to each classpath jar, another checkout path, spaces and non-ASCII
+characters in paths, a Turkish locale, other time zones, CRLF sources) and requires unchanged outputs, or, where a
+change is by design, the published compiler's: positions in TASTy move with CRLF, and a macro's `toUpperCase` follows the
+JVM's `user.language`. A Node variation that the runtime ignores is reported as skipped (`LANG` and `TZ` on Windows).
+A Windows JVM gets its arguments in the ANSI code page, so paths outside it cannot be given to any JVM program.
+
+**javalib-node.** `javalib-node/test/run.sh` runs one program on the JVM and on Node with `javalib-node` (paths, files,
+streams, zip and jar reading) and requires equal output; path semantics are the host's, so Windows and POSIX paths are
+each checked on their own host.
 
 **Determinism.** `basic`, `semantics` and `longname` are compiled 3 times and `load` 4 times concurrently, with identical
 outputs required; every golden is written from two compiles.
