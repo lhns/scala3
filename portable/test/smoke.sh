@@ -21,6 +21,11 @@
 #   pos        the tests/pos files listed in pos-sample.txt, compiled one by one; js target only
 #   load       basic, semantics, macro and three pos files, each compiled 4 times at the same time (PAR_N): the
 #              outputs must equal the reference and each other
+#   errors     inputs that must end in a diagnostic, not a crash or a hang (each compile has a time limit,
+#              ERR_TIMEOUT seconds, default 300): a missing classpath entry (ignored, as by the published
+#              compiler), corrupt .tasty files on the classpath and an expression beyond dotc's recursion limit
+#              (same exit code and diagnostics as the published compiler), and in fixtures/errors a macro
+#              compiled without -Yretain-trees, a throwing macro and a diverging macro
 # The reference of every unit but `neg` and `wunused` is its golden file test/golden/<target>/<unit>.md5 (output hashes of the JVM build
 # of this compiler, same on every host: see portable/README.md, "Tests"); `neg` and `wunused` are compared with the published
 # compiler's diagnostics. GOLDEN=write (with DOTC = the JVM build) regenerates the goldens and test/golden/published-match.txt, which
@@ -34,7 +39,7 @@
 # DOTC is split on whitespace (no spaces inside paths); the dotc flags are appended to it.
 # Optional env:
 #   TARGETS="js native"                 subset of targets to check (default both)
-#   CASES="basic semantics longname macro annot-throws neg wunused scalino scalino-same-run pos load"  subset of cases (default all; pos only runs for js)
+#   CASES="basic semantics longname macro annot-throws neg wunused errors scalino scalino-same-run pos load"  subset of cases (default all; pos only runs for js)
 #   FAST=1                              quick check for every commit: basic semantics longname macro annot-throws neg wunused, and the first POS_MAX
 #                                       (default 20) pos files
 #   POS_MAX=N                           only the first N pos files (0, the default: all)
@@ -54,13 +59,12 @@ JARS="$PORTABLE/target/jars"
 REF_JAVA="${REF_JAVA:-java -Xmx1536m -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8}"
 TARGETS="${TARGETS:-js native}"
 if [[ -n "${FAST:-}" ]]; then CASES="${CASES:-basic semantics longname macro annot-throws neg wunused pos}"; POS_MAX="${POS_MAX:-20}"
-else CASES="${CASES:-basic semantics longname macro annot-throws neg wunused scalino scalino-same-run pos load}"; fi
+else CASES="${CASES:-basic semantics longname macro annot-throws neg wunused errors scalino scalino-same-run pos load}"; fi
 POS_MAX="${POS_MAX:-0}"  # 0: every pos file
 
 bash "$HERE/fetch-jars.sh" || exit 2
 
-if command -v cygpath >/dev/null 2>&1; then SEP=';'; native() { cygpath -m "$1"; }; else SEP=':'; native() { echo "$1"; }; fi
-cpof() { local out="" l; while IFS= read -r l; do [[ -n "$l" ]] && out+="${out:+$SEP}$(native "$l")"; done < "$1"; echo "$out"; }
+source "$HERE/lib.sh"
 
 REF_CP="$(cpof "$JARS/ref-compiler.cp")"
 NSC="$(native "$(head -1 "$JARS/nscplugin.cp")")"
@@ -88,11 +92,6 @@ compile() {
   if [[ $t == js ]]; then local s; s="$(native "$src")"; extra="$extra -scalajs-mapSourceURI:file:/${s#/}/->fixture:/"; fi
   (cd "$src" && $launcher $(flags "$t" "$v" "$xcp") $extra -d "$(native "$out")" -Xearly-tasty-output "$(native "$out")" "$@") > "$out.log" 2>&1
 }
-
-# .class files are not compared: the portable build has no JVM backend (the reference writes them too); logs are compared apart (see samelog)
-hashes() { (cd "$1" && find . -type f ! -name '*.class' ! -name '*.log' | LC_ALL=C sort | xargs md5sum | sed -E 's/^([0-9a-f]+) [ *]/\1  /'); }
-# samelog <log> <log>: equal ignoring CR (the JVM writes CRLF line ends on Windows, Node does not)
-samelog() { diff -q <(tr -d '\015' < "$1") <(tr -d '\015' < "$2") >/dev/null; }
 
 # build_case <launcher> <target> <ref|ours> <srcdir> <outroot> [file]: compiles the case in <srcdir> into
 # <outroot>/s<n>. Files NAME_<n>.scala form step n (in order, each step sees the previous steps' output on
@@ -215,6 +214,70 @@ published_ref() {
   touch "$ref.ok"
 }
 
+# err_compile <target> <ref|ours> <name> <srcdir> <extra flags> <extra classpath> <wanted exit code> file:
+# one time-limited compile into $WORK/<target>/errors-<name>-<ref|ours>; the log must show no crash.
+err_compile() {
+  local t="$1" v="$2" name="errors-$3" out="$WORK/$1/errors-$3-$2" launcher="$DOTC" rc
+  # the published compiler gets a deep stack, as our launchers have
+  [[ $v == ref ]] && launcher="$REF_JAVA -Xss512m -cp $REF_CP dotty.tools.dotc.Main"
+  compile "timeout ${ERR_TIMEOUT:-300} $launcher" "$t" "$v" "$out" "$4" "$5" "$6" "$8"; rc=$?
+  if [[ $rc -eq 124 ]]; then report fail "$t/$name" "$v: still running after ${ERR_TIMEOUT:-300} s"
+  elif [[ $rc -ne $7 ]]; then report fail "$t/$name" "$v: exit code $rc (wanted $7):"; head -30 "$out.log"
+  elif grep -qE 'Exception in thread|FATAL ERROR|Stack trace:|^[[:space:]|]+at [A-Za-z]|main\.js:[0-9]' "$out.log"; then
+    report fail "$t/$name" "$v: a crash trace instead of a diagnostic:"; head -30 "$out.log"
+  else return 0; fi
+  return 1
+}
+
+# err_like_published <target> <name> <srcdir> <extra classpath> <wanted exit code> file
+err_like_published() {
+  local t="$1" name="$2" dir="$3" xcp="$4" want="$5" f="$6" out="$WORK/$1/errors-$2"
+  err_compile "$t" ref "$name" "$dir" "" "$xcp" "$want" "$f" || return
+  err_compile "$t" ours "$name" "$dir" "" "$xcp" "$want" "$f" || return
+  # Scala.js's (and Native's) IndexOutOfBoundsException carries only the index, the JVM's a sentence around it
+  local same_index='s/^  Index \([0-9]*\) out of bounds for length [0-9]*/  \1/'
+  if samelog <(sed "$same_index" "$out-ref.log") <(sed "$same_index" "$out-ours.log"); then report ok "$t/errors-$name" "exit code $want and the published compiler's diagnostics"
+  else report fail "$t/errors-$name" "diagnostics differ (< ours, > published):"; diff <(tr -d '\015' < "$out-ours.log") <(tr -d '\015' < "$out-ref.log") | head -20; fi
+}
+
+# err_message <target> <name> <srcdir> <extra flags> <extra classpath> <text> file: exit code 1 and the text
+err_message() {
+  local t="$1" name="$2" out="$WORK/$1/errors-$2-ours"
+  err_compile "$t" ours "$name" "$3" "$4" "$5" 1 "$7" || return
+  if grep -qF -- "$6" "$out.log"; then report ok "$t/errors-$name" "exit code 1: $6"
+  else report fail "$t/errors-$name" "the diagnostics lack '$6':"; head -30 "$out.log"; fi
+}
+
+errors_case() {
+  local t="$1" src="$WORK/$1/errors-src" lib="$WORK/$1/errors-lib" tasty size mode m
+  mkdir -p "$src" "$lib"; cp "$FIX"/errors/*.scala "$src/"
+
+  err_like_published "$t" missing-classpath "$FIX/basic" "$(native "$WORK/no-such.jar")$SEP$(native "$WORK/no-such-dir")" 0 Hello.scala
+
+  err_compile "$t" ours lib "$src" "" "" 0 Lib.scala || return
+  tasty="$WORK/$t/errors-lib-ours/errlib/Box.tasty"
+  size=$(wc -c < "$tasty")
+  for mode in truncated not-tasty; do
+    mkdir -p "$lib/$mode/errlib"
+    if [[ $mode == truncated ]]; then head -c $((size / 2)) "$tasty" > "$lib/$mode/errlib/Box.tasty"
+    else { printf 'XXXX'; tail -c +5 "$tasty"; } > "$lib/$mode/errlib/Box.tasty"; fi
+    err_like_published "$t" "tasty-$mode" "$src" "$(native "$lib/$mode")" 1 UseLib.scala
+  done
+
+  # a chain of 2000 additions: the typer runs into dotc's recursion limit
+  { echo "object Deep:"; printf '  val sum: Int = 1'; printf ' + 1%.0s' {1..2000}; echo; } > "$src/Deep.scala"
+  err_like_published "$t" deep-expression "$src" "" 1 Deep.scala
+
+  # macro defined with -Yretain-trees (but for no-retain), used in a second step
+  err_compile "$t" ours no-retain-def "$FIX/macro" "" "" 0 Macro_1.scala &&
+    err_message "$t" no-retain "$FIX/macro" "" "$(native "$WORK/$t/errors-no-retain-def-ours")" "its definition tree is not retained" Use_2.scala
+  for m in Throws:'java.lang.RuntimeException: boom 42' Diverges:'java.lang.StackOverflowError'; do
+    local n="${m%%:*}"
+    err_compile "$t" ours "$n-def" "$src" -Yretain-trees "" 0 "Macro$n.scala" &&
+      err_message "$t" "macro-$n" "$src" -Yretain-trees "$(native "$WORK/$t/errors-$n-def-ours")" "Caused by class ${m#*:}" "Use$n.scala"
+  done
+}
+
 # units "<name> <dir>" of a directory of cases
 each_dir() { local d; for d in "$FIX/$1"/*/; do basename "$d"; done; }
 
@@ -224,6 +287,7 @@ for t in $TARGETS; do
       annot-throws) check_unit "$t" "$c" plain 0 "$FIX/$c" ;;
       basic|semantics|longname|macro) check_unit "$t" "$c" plain $([[ $c == macro ]] && echo 0 || echo 1) "$FIX/$c" ;;
       neg|wunused) check_unit "$t" "$c" neg 0 "$FIX/$c" ;;
+      errors) errors_case "$t" ;;
       scalino) # separately compiled macro fixtures
         before=$npass; total=0
         for f in $(each_dir scalino); do total=$((total+1)); QUIET=1 check_unit "$t" "scalino-$f" plain 0 "$FIX/scalino/$f"; done

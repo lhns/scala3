@@ -103,6 +103,15 @@ object Splicer {
               """
           report.error(msg, spliceExpansionPos)
           ref(defn.Predef_undefined).withType(ErrorType(msg))
+        // A macro that recurses too deeply: a StackOverflowError on the JVM, a RangeError on Scala.js. The
+        // published compiler reports it at the splice too, where letting it through would end in "Stack overflow
+        // in the compiler" (JVM) or the linked compiler's JavaScript frames.
+        case ex: Throwable if ex.isInstanceOf[StackOverflowError] ||
+            String.valueOf(ex.getMessage).contains("Maximum call stack size exceeded") =>
+          val msg = em"""Failed to evaluate macro.
+                        |  Caused by class java.lang.StackOverflowError: the macro recursed too deeply"""
+          report.error(msg, spliceExpansionPos)
+          ref(defn.Predef_undefined).withType(ErrorType(msg))
         case ex: Exception =>
           val msg =
             em"""Failed to evaluate macro.
