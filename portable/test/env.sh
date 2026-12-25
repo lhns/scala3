@@ -135,7 +135,7 @@ like_published() {
 # neither LANG nor, from a Git Bash, TZ). The JVM gets -D options, which always apply.
 node_locale=; node_tz=
 [[ "$(LANG=tr_TR.UTF-8 LC_ALL=tr_TR.UTF-8 node -p 'Intl.DateTimeFormat().resolvedOptions().locale')" == tr* ]] && node_locale=1
-[[ "$(TZ=Pacific/Kiritimati node -p 'new Date(0).getTimezoneOffset()')" == -[68]?? ]] && node_tz=1
+[[ "$(TZ=Pacific/Kiritimati node -p 'new Date(2024, 0, 1).getTimezoneOffset()')" == -840 ]] && node_tz=1
 
 D=(); E=(); CPDIR=; NOMAP=; D_PLAIN=
 for t in $TARGETS; do
