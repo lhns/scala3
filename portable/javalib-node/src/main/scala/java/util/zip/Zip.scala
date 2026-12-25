@@ -53,7 +53,10 @@ private[java] final class ZipArchiveBytes(bytes: Array[Byte]):
     var eocd = bytes.length - 22
     while eocd >= 0 && u32(eocd) != 0x06054b50L do eocd -= 1
     if eocd < 0 then throw new ZipException("zip END header not found")
+    // ZIP64 moves a value that does not fit into a record of its own and leaves all ones behind
+    def zip64(): Nothing = throw new ZipException("ZIP64 archives are not supported")
     val count = u16(eocd + 10)
+    if count == 0xffff || u32(eocd + 16) == 0xffffffffL then zip64()
     var p = u32(eocd + 16).toInt
     val out = new Array[ZipEntry](count)
     var i = 0
@@ -67,6 +70,7 @@ private[java] final class ZipArchiveBytes(bytes: Array[Byte]):
       e.csize = u32(p + 20)
       e.size = u32(p + 24)
       e.localOffset = u32(p + 42)
+      if e.csize == 0xffffffffL || e.size == 0xffffffffL || e.localOffset == 0xffffffffL then zip64()
       out(i) = e
       p += 46 + nameLen + extraLen + commentLen
       i += 1
@@ -92,7 +96,7 @@ class ZipFile(file: File) extends Closeable:
   def this(name: String) = this(new File(name))
 
   private var archive: ZipArchiveBytes =
-    if !file.exists() then throw new FileNotFoundException(file.getPath() + " (No such file or directory)")
+    if !file.exists() then throw new java.nio.file.NoSuchFileException(file.getPath())
     else new ZipArchiveBytes(Fs.readFile(file.getPath()))
   private lazy val byName: Map[String, ZipEntry] = archive.entries.map(e => e.getName() -> e).toMap
 

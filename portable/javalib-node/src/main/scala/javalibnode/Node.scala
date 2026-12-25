@@ -57,7 +57,42 @@ object Fs:
   val pathSeparator: String = PathNative.delimiter
 
   def cwd: String = js.Dynamic.global.process.cwd().asInstanceOf[String]
-  def isAbsolute(p: String): Boolean = PathNative.isAbsolute(p)
+  private val windows = separatorChar == '\\'
+
+  private def hasDrive(p: String): Boolean = p.length >= 2 && p.charAt(1) == ':' && p.charAt(0).isLetter
+
+  /** The length of `p`'s root as java.io.File counts it (`p` with the host's separators): `C:\`, `C:` or `\`. */
+  def prefixLength(p: String): Int =
+    if windows && hasDrive(p) then (if p.length > 2 && p.charAt(2) == '\\' then 3 else 2)
+    else if p.nonEmpty && p.charAt(0) == separatorChar then 1
+    else 0
+
+  /** As on the JVM, and unlike Node: on Windows `\dir` and `C:dir` are relative. */
+  def isAbsolute(p: String): Boolean =
+    if windows then p.length >= 3 && hasDrive(p) && (p.charAt(2) == '\\' || p.charAt(2) == '/')
+    else PathNative.isAbsolute(p)
+
+  /** `p` (with the host's separators) made absolute against the current directory, as File.getAbsolutePath does:
+   *  `..` is kept.
+   */
+  def absolute(p: String): String =
+    def in(dir: String, rest: String): String =
+      if rest.isEmpty then dir else if dir.endsWith(sep) then dir + rest else dir + sep + rest
+    if isAbsolute(p) then p
+    else if !windows then in(cwd, p)
+    else if hasDrive(p) then // the current directory of that drive
+      val drive = p.substring(0, 2)
+      in(if cwd.regionMatches(true, 0, drive, 0, 2) then cwd else PathNative.resolve(drive), p.substring(2))
+    else if p.startsWith(sep) then cwd.substring(0, 2) + p
+    else in(cwd, p)
+
+  /** Lexical normalization of an absolute path: `.` and `..` resolved. */
+  def normalizeAbsolute(p: String): String = PathNative.resolve(p)
+
+  /** Order of two path strings: Windows file names ignore case. */
+  def compare(a: String, b: String): Int = if windows then a.compareToIgnoreCase(b) else a.compareTo(b)
+  def same(a: String, b: String): Boolean = if windows then a.equalsIgnoreCase(b) else a == b
+  def hash(p: String): Int = if windows then p.toLowerCase.hashCode else p.hashCode
 
   private val noThrow = js.Dynamic.literal(throwIfNoEntry = false)
 

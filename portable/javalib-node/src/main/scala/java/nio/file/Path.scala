@@ -68,15 +68,22 @@ private[java] final class NodePath(val root: String, val names: Array[String]) e
     if names.isEmpty then this else new NodePath("", Array(names(index)))
   def subpath(beginIndex: Int, endIndex: Int): Path = new NodePath("", names.slice(beginIndex, endIndex))
   def startsWith(other: Path): Boolean = other match
-    case o: NodePath => root == o.root && names.length >= o.names.length && names.take(o.names.length).sameElements(o.names)
+    case o: NodePath =>
+      if o.isEmpty then isEmpty
+      else Fs.same(root, o.root) && names.length >= o.names.length && sameNames(names.take(o.names.length), o.names)
     case _ => false
   def startsWith(other: String): Boolean = startsWith(parse(other))
   def endsWith(other: Path): Boolean = other match
     case o: NodePath =>
-      if o.root.nonEmpty then this == o
-      else names.length >= o.names.length && names.takeRight(o.names.length).sameElements(o.names)
+      if o.isEmpty then isEmpty
+      else if o.root.nonEmpty then this == o
+      else names.length >= o.names.length && sameNames(names.takeRight(o.names.length), o.names)
     case _ => false
   def endsWith(other: String): Boolean = endsWith(parse(other))
+
+  private def isEmpty: Boolean = root.isEmpty && names.isEmpty
+  private def sameNames(a: Array[String], b: Array[String]): Boolean =
+    a.length == b.length && a.indices.forall(i => Fs.same(a(i), b(i)))
 
   def normalize(): Path =
     val out = scala.collection.mutable.ArrayBuffer.empty[String]
@@ -92,7 +99,11 @@ private[java] final class NodePath(val root: String, val names: Array[String]) e
       if o.isAbsolute() then o
       else if o.names.isEmpty then this
       else if names.isEmpty && root.isEmpty then o
-      else new NodePath(if o.root.nonEmpty then o.root else root, names ++ o.names)
+      else if o.root.isEmpty then new NodePath(root, names ++ o.names)
+      // Windows: `\y` is taken on this path's drive, `C:y` below this path if that is on drive C
+      else if o.root == "\\" then new NodePath(if root.length >= 2 then root.substring(0, 2) + o.root else o.root, o.names)
+      else if root.regionMatches(true, 0, o.root, 0, 2) then new NodePath(root, names ++ o.names)
+      else o
     case _ => throw new ClassCastException
   def resolve(other: String): Path = resolve(parse(other))
   def resolveSibling(other: Path): Path = getParent() match
@@ -102,14 +113,17 @@ private[java] final class NodePath(val root: String, val names: Array[String]) e
 
   def relativize(other: Path): Path = other match
     case o: NodePath =>
-      if root != o.root then throw new IllegalArgumentException("'other' is different type of Path")
+      if !Fs.same(root, o.root) then throw new IllegalArgumentException("'other' is different type of Path")
       var i = 0
-      while i < names.length && i < o.names.length && names(i) == o.names(i) do i += 1
+      while i < names.length && i < o.names.length && Fs.same(names(i), o.names(i)) do i += 1
       new NodePath("", Array.fill(names.length - i)("..") ++ o.names.drop(i))
     case _ => throw new ClassCastException
 
-  def toUri(): URI = new File(toAbsolutePath().toString()).toURI()
-  def toAbsolutePath(): Path = if isAbsolute() then this else parse(Fs.cwd).resolve(this)
+  // `file:///dir`, where File.toURI gives `file:/dir`
+  def toUri(): URI =
+    val uri = new File(toAbsolutePath().toString()).toURI()
+    new URI(uri.getScheme, "", uri.getPath, null, null)
+  def toAbsolutePath(): Path = if isAbsolute() then this else parse(Fs.absolute(toString()))
   def toRealPath(options: Array[LinkOption]): Path = parse(Fs.realpath(toString()))
   def toFile(): File = new File(toString())
 
@@ -118,11 +132,11 @@ private[java] final class NodePath(val root: String, val names: Array[String]) e
     new Iterator[Path]:
       def hasNext(): Boolean = it.hasNext
       def next(): Path = it.next()
-  override def compareTo(other: Path): Int = toString().compareTo(other.toString())
+  override def compareTo(other: Path): Int = Fs.compare(toString(), other.toString())
   override def equals(other: Any): Boolean = other match
-    case o: NodePath => root == o.root && names.sameElements(o.names)
+    case o: NodePath => Fs.same(root, o.root) && sameNames(names, o.names)
     case _ => false
-  override def hashCode(): Int = toString().hashCode
+  override def hashCode(): Int = Fs.hash(toString())
   override def toString(): String = root + names.mkString(Fs.sep)
 
 private[java] object NodePath:

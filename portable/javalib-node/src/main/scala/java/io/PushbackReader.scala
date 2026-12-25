@@ -13,7 +13,8 @@ class PushbackReader(underlying: Reader, size: Int) extends FilterReader(underly
       val n = math.min(len, size - pos)
       System.arraycopy(buf, pos, cbuf, off, n)
       pos += n
-      n
+      // as on the JVM, filled up from the underlying reader
+      if n < len then n + math.max(0, underlying.read(cbuf, off + n, len - n)) else n
     else underlying.read(cbuf, off, len)
   def unread(c: Int): Unit =
     if pos == 0 then throw new IOException("Pushback buffer overflow")
