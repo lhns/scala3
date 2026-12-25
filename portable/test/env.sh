@@ -7,6 +7,8 @@
 #   unicode      the sources and outputs under a directory with spaces and non-ASCII characters
 #   locale       -Duser.language=tr -Duser.country=TR (JVM), LANG=LC_ALL=tr_TR.UTF-8 (Node)
 #   timezone     TZ (and -Duser.timezone on the JVM) far east and far west
+# (a Node variation the runtime ignores is reported as SKIP; a JVM setting that does change the output, as a
+# macro's locale-dependent string operations do, must change it as for the published compiler)
 # and CRLF line ends, where positions move: there the published scala3-compiler says what is expected, so our
 # build must give the published compiler's verdict (changed or not, per file) and, where our LF output is
 # the published one, the same CRLF bytes.
@@ -30,6 +32,8 @@ JVM=(java -Xmx1536m -Xss512m -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstd
 [[ -f "$PORTABLE/target/jvm.cp" ]] && JVM_CP="$(tr -d '\r\n' < "$PORTABLE/target/jvm.cp")" || JVM_CP=
 REF_CP="$(cpof "$JARS/ref-compiler.cp")"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+# A Windows JVM gets its arguments in the ANSI code page, so no JVM program can be given a path outside it.
+if [[ $SEP == ';' ]]; then HAN=ß; else HAN=漢; fi
 
 fail=0; npass=0
 report() { # <ok|fail> <check> <message>
@@ -49,12 +53,12 @@ uri_of() { local s; s="$(native "$1")"; s="${s// /%20}"; echo "file:/${s#/}/"; }
 # Variation knobs, read from the caller: D (extra JVM -D options), E (env assignments), CPDIR (classpath jars
 # are taken from there), NOMAP (no -scalajs-mapSourceURI).
 compile() {
-  local host=$1 t=$2 unit=$3 src=$4 root=$5 n xcp="" step steps=() files cp=() l plugin=()
+  local host=$1 t=$2 unit=$3 src=$4 root=$5 n xcp="" steps=() files cp=() l plugin=()
   local run=()
   case $host in
     jvm) run=("${JVM[@]}" ${D[@]+"${D[@]}"} -cp "$JVM_CP" dotty.tools.dotc.Main) ;;
     node) run=(node "$(native "$PORTABLE/compiler/js/launcher/dotc.js")") ;;
-    published) run=("${JVM[@]}" -cp "$REF_CP" dotty.tools.dotc.Main) ;;
+    published) run=("${JVM[@]}" ${D_PLAIN:+"${D[@]}"} -cp "$REF_CP" dotty.tools.dotc.Main) ;;
   esac
   while IFS= read -r l; do
     [[ -n "$l" ]] || continue
@@ -91,13 +95,49 @@ same() {
 }
 
 # variant <check> <host> <target> <unit> <plain outroot> <srcdir> <outroot>
-variant() { compile "$2" "$3" "$4" "$6" "$7" && same "$1" "$5" "$7" || { [[ -d "$7" ]] && ! ls "$7"/*.log >/dev/null 2>&1; } || [[ -n "$(hashes "$7" 2>/dev/null)" ]] || report fail "$1" "compile failed"; }
+variant() {
+  if ! compile "$2" "$3" "$4" "$6" "$7"; then report fail "$1" "compile failed"; return; fi
+  # A JVM runtime setting can reach the output by design (a macro's `toUpperCase` follows user.language):
+  # then the published compiler, on the same JVM, decides what has to change.
+  if [[ $2 == jvm && ${#D[@]} -gt 0 && "$(hashes "$5")" != "$(hashes "$7")" ]]; then
+    if compile published "$3" "$4" "$6" "$7-published-plain" && D_PLAIN=1 compile published "$3" "$4" "$6" "$7-published"; then
+      like_published "$1" "$5" "$7" "$7-published-plain" "$7-published"
+    else report fail "$1" "the published compiler failed"; fi
+  else same "$1" "$5" "$7"; fi
+}
 
-# What the hosts' runtimes make of the variations: a variation the runtime ignores proves nothing.
-echo "node: locale with LANG=tr_TR.UTF-8: $(LANG=tr_TR.UTF-8 LC_ALL=tr_TR.UTF-8 node -p 'Intl.DateTimeFormat().resolvedOptions().locale'), UTC offset with TZ=Pacific/Kiritimati: $(TZ=Pacific/Kiritimati node -p 'new Date(0).getTimezoneOffset()')"
-echo "jvm: $(TZ=Pacific/Kiritimati java -Xmx64m -XshowSettings:properties -version 2>&1 | grep -E 'user\.timezone' | tr -d ' \r' || echo 'user.timezone not listed')"
+# like_published <check> <our plain> <our variant> <published plain> <published variant>: we must change no file
+# that the published compiler keeps, and keep none that it changes; where our plain output is the published
+# one, the variant's must be too. A file whose plain output already differs from the published one (the
+# `macro` expansion: see README.md) has no bytes to compare, and may be less sensitive than published:
+# published copies positions of the macro's own source into it, which CRLF moves, ours does not.
+like_published() {
+  local f ours ref comparable=() extra="" missing="" n=0
+  ours=" $(differing "$(hashes "$2")" "$(hashes "$3")")"; ref=" $(differing "$(hashes "$4")" "$(hashes "$5")")"
+  while IFS= read -r f; do
+    cmp -s "$2/$f" "$4/$f" && comparable+=("$f")
+  done < <(hashes "$2" | sed 's/^[0-9a-f]*  //')
+  for f in $ours; do [[ "$ref" == *" $f "* ]] || extra+="$f "; done
+  for f in $ref; do
+    [[ "$ours" == *" $f "* ]] && continue
+    if cmp -s "$2/$f" "$4/$f"; then missing+="$f "; else echo "[$1] note: only the published compiler's $f changes"; fi
+  done
+  if [[ -n "$extra$missing" ]]; then
+    report fail "$1" "only ours changes '${extra:-nothing}', only the published compiler's changes '${missing:-nothing}'"; return
+  fi
+  for f in ${comparable[@]+"${comparable[@]}"}; do
+    n=$((n+1)); cmp -s "$3/$f" "$5/$f" || { report fail "$1" "$f is not the published compiler's"; return; }
+  done
+  report ok "$1" "changes as for the published compiler ('${ours# }'); $n files byte-identical to it"
+}
 
-D=(); E=(); CPDIR=; NOMAP=
+# What Node makes of the variations: one that the runtime ignores proves nothing (Node on Windows takes
+# neither LANG nor, from a Git Bash, TZ). The JVM gets -D options, which always apply.
+node_locale=; node_tz=
+[[ "$(LANG=tr_TR.UTF-8 LC_ALL=tr_TR.UTF-8 node -p 'Intl.DateTimeFormat().resolvedOptions().locale')" == tr* ]] && node_locale=1
+[[ "$(TZ=Pacific/Kiritimati node -p 'new Date(0).getTimezoneOffset()')" == -[68]?? ]] && node_tz=1
+
+D=(); E=(); CPDIR=; NOMAP=; D_PLAIN=
 for t in $TARGETS; do
   mkdir -p "$WORK/cp-$t"
   while IFS= read -r l; do
@@ -107,7 +147,7 @@ for t in $TARGETS; do
   for unit in $UNITS; do
     plain="$WORK/src/$unit"; sources "$unit" "$plain"
     other="$WORK/another/checkout/of/the/sources/$unit"; sources "$unit" "$other"
-    odd="$WORK/a dir with spaces/é ü ñ 漢/$unit"; sources "$unit" "$odd"
+    odd="$WORK/a dir with spaces/é ü ñ $HAN/$unit"; sources "$unit" "$odd"
     crlf="$WORK/crlf/$unit"; sources "$unit" "$crlf"; sed -i 's/\r$//; s/$/\r/' "$crlf"/*.scala
     sed -i 's/\r$//' "$plain"/*.scala "$other"/*.scala "$odd"/*.scala
     for host in $HOSTS; do
@@ -123,12 +163,17 @@ for t in $TARGETS; do
         else report fail "$c checkout-control" "the unmapped outputs do not differ: the comparison proves nothing"; fi
         NOMAP=
       fi
-      variant "$c unicode" $host $t $unit "$o/plain" "$odd" "$o/a dir é 漢/unicode"
+      variant "$c unicode" $host $t $unit "$o/plain" "$odd" "$o/a dir é $HAN/unicode"
 
-      if [[ $host == jvm ]]; then D=(-Duser.language=tr -Duser.country=TR); else E=(LANG=tr_TR.UTF-8 LC_ALL=tr_TR.UTF-8); fi
-      variant "$c locale" $host $t $unit "$o/plain" "$plain" "$o/locale"; D=(); E=()
+      if [[ $host == node && -z $node_locale ]]; then echo "[$c locale] SKIP: this Node ignores LANG"
+      else
+        if [[ $host == jvm ]]; then D=(-Duser.language=tr -Duser.country=TR); else E=(LANG=tr_TR.UTF-8 LC_ALL=tr_TR.UTF-8); fi
+        variant "$c locale" $host $t $unit "$o/plain" "$plain" "$o/locale"; D=(); E=()
+      fi
 
+      [[ $host == node && -z $node_tz ]] && echo "[$c timezone] SKIP: this Node ignores TZ"
       for tz in Pacific/Kiritimati America/Anchorage; do
+        [[ $host == node && -z $node_tz ]] && break
         E=("TZ=$tz"); [[ $host == jvm ]] && D=("-Duser.timezone=$tz")
         variant "$c timezone $tz" $host $t $unit "$o/plain" "$plain" "$o/tz-${tz##*/}"; D=(); E=()
       done
@@ -144,12 +189,7 @@ for t in $TARGETS; do
     for host in $HOSTS; do
       o="$WORK/out/$host-$t-$unit"; c="$host/$t/$unit crlf"
       compile $host $t $unit "$crlf" "$o/crlf" || { report fail "$c" "compile failed"; continue; }
-      changed="$(differing "$(hashes "$o/plain")" "$(hashes "$o/crlf")")"
-      if [[ "$changed" != "$ref_changed" ]]; then
-        report fail "$c" "CRLF changes '${changed:-nothing}', for the published compiler '${ref_changed:-nothing}'"
-      elif [[ "$(hashes "$o/plain")" != "$(hashes "$p/lf")" ]]; then
-        report ok "$c" "the same files change as for the published compiler (the LF outputs already differ from it: bytes not compared)"
-      else same "$c (= published)" "$p/crlf" "$o/crlf"; fi
+      like_published "$c" "$o/plain" "$o/crlf" "$p/lf" "$p/crlf"
     done
   done
 done
