@@ -296,7 +296,7 @@ test/fetch-jars.sh
 sbt "export compilerJVM/Runtime/fullClasspath" | tail -1 > target/jvm.cp
 test/sweep/run.sh --suite T3 --jobs 3        # also T1 (about 45 minutes on 16 cores) and T1n (75)
 test/sweep/run.sh --suite T1 --filter 'js/pos/i9967' --rerun --keep    # one unit; --keep leaves the outputs in target/sweep/work
-test/sweep/run.sh --suite T2 --jobs 2        # needs node; --run-timeout SECONDS (default 30)
+test/sweep/run.sh --suite T2 --jobs 3        # about 20 minutes; needs node; --run-timeout SECONDS (default 30)
 test/sweep/run.sh report                     # test/matrix/<suite>.md and .xfail from target/sweep
 ```
 
@@ -354,6 +354,9 @@ sixth of them into `same`.
 
 - The sweep's reason classes (`test/matrix/*.xfail`) list what is known to differ, mostly in macros: missing
   interpreter intrinsics and checks, other trees in expansions, and another order of members.
+- Macros that compile but expand differently (T2): a quoted pattern with statements before the hole
+  (`'{ println("a"); $x }`, `'{ def f = 1; $g(f) }`) does not match, and `show` with an explicit `Printer`
+  returns source code whatever the printer.
 - TASTy records the source files of macro-built trees relative to the working directory, not to `-sourceroot`.
 - No JVM bytecode: `GenBCode` is a stub, so there are no `-d` classes and no `.class` files for macros;
   macros are interpreted.
