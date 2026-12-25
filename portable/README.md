@@ -278,7 +278,7 @@ The published compiler's outputs are cached in `target/ref-<fixtures hash>/` (us
 ```
 test/fetch-jars.sh
 sbt "export compilerJVM/Runtime/fullClasspath" | tail -1 > target/jvm.cp
-test/sweep/run.sh --suite T3                 # also T1, T1n; hours for T1
+test/sweep/run.sh --suite T3 --jobs 3        # also T1 (about 45 minutes on 16 cores) and T1n (75)
 test/sweep/run.sh --suite T1 --filter 'js/pos/i9967' --rerun --keep    # one unit; --keep leaves the outputs in target/sweep/work
 test/sweep/run.sh report                     # test/matrix/<suite>.md and .xfail from target/sweep
 ```
@@ -293,6 +293,9 @@ files and vulpix's flags that change what compiles (`-Wsafe-init` for `pos`, `-X
 `.check` files: the published compiler is the reference. `-Yretain-trees` is added for our compiler in the macro
 suites and for units that mention `quoted`. Skipped: units with Java sources (there is no javac step), `// scalajs: --skip`
 (Scala.js), other target platforms and other compiler versions.
+
+The published compiler's classpath is the given `java.base.jar` and, unlike ours, also the modules of the JDK that
+runs it (the recorded matrices: Temurin 25 on Windows), so tests that use `java.desktop` and the like differ.
 
 Compared, in this order: whether it failed, the diagnostics (severity, message, file, line; as a multiset),
 `.tasty` bytes, and the `.sjsir`/`.nir` files; IR that differs in bytes is printed with its members sorted and
@@ -312,6 +315,9 @@ the rules in `test/sweep/reasons.txt`. A change of the matrix after a compiler c
 
 ## Known limits
 
+- The sweep's reason classes (`test/matrix/*.xfail`) list what is known to differ, mostly in macros: missing
+  interpreter intrinsics and checks, other trees in expansions, and another order of members.
+- TASTy records the source files of macro-built trees relative to the working directory, not to `-sourceroot`.
 - No JVM bytecode: `GenBCode` is a stub, so there are no `-d` classes and no `.class` files for macros;
   macros are interpreted.
 - No compiler plugins besides the built-in Scala.js and Scala Native ones: `-Xplugin` loads nothing
