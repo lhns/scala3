@@ -264,6 +264,52 @@ must fail with: `error` for a diagnostic that is meant to happen, `xfail` for a 
 
 The published compiler's outputs are cached in `target/ref-<fixtures hash>/` (used by `neg`, `wunused` and by `GOLDEN=write`); delete it to regenerate.
 
+### Sweep over `tests/`
+
+`test/sweep/` (scala-cli, Scala 3.10.0) compiles whole `tests/` directories with the published compiler and with
+`compilerJVM`, in one JVM (each compiler in its own class loader, recycled every 200 units), and compares the two:
+
+| Suite | Directories | Targets |
+| --- | --- | --- |
+| T1 | `tests/pos`, `tests/neg` | Scala.js |
+| T1n | the same | Scala Native (published with `nscplugin`) |
+| T3 | `tests/pos-macros`, `tests/neg-macros` | both |
+
+```
+test/fetch-jars.sh
+sbt "export compilerJVM/Runtime/fullClasspath" | tail -1 > target/jvm.cp
+test/sweep/run.sh --suite T3                 # also T1, T1n; hours for T1
+test/sweep/run.sh --suite T1 --filter 'js/pos/i9967' --rerun --keep    # one unit; --keep leaves the outputs in target/sweep/work
+test/sweep/run.sh report                     # test/matrix/<suite>.md and .xfail from target/sweep
+```
+
+Results are one JSON file per unit in `target/sweep/<suite>/`; units that have one are skipped, so an interrupted
+run is resumed by starting it again (`--rerun` recompiles, `--budget SECONDS` stops cleanly, `--limit N --sample`
+spreads N units over the suite). `SWEEP_XMX` is the heap (default 3g). Units are found as upstream's vulpix finds
+them: a file, or a directory compiled in the order of its `_N` suffixes, with the `//> using options` of each step's
+files and vulpix's flags that change what compiles (`-Wsafe-init` for `pos`, `-Xcheck-macros` for the macro suites,
+`-indent -Yno-deep-subtypes -Yno-double-bindings`). Unlike upstream it leaves out `-Ycheck:all`, `-Xsemanticdb`,
+`-Yforce-sbt-phases`, `-Xverify-signatures` and `-Xtarget`, and it does not check `// error` annotations or
+`.check` files: the published compiler is the reference. `-Yretain-trees` is added for our compiler in the macro
+suites and for units that mention `quoted`. Skipped: units with Java sources (there is no javac step), `// scalajs: --skip`
+(Scala.js), other target platforms and other compiler versions.
+
+Compared, in this order: whether it failed, the diagnostics (severity, message, file, line; as a multiset),
+`.tasty` bytes, and the `.sjsir`/`.nir` files; IR that differs in bytes is printed with its members sorted and
+without positions before it counts as different (note `ir-reordered` if the two are then equal). The kinds:
+
+| Kind | Meaning |
+| --- | --- |
+| `same` | equal; in `neg` also when both fail with the same diagnostics (note `both-fail`) |
+| `diag-diff`, `exit-diff` | other diagnostics; one fails and the other does not |
+| `tasty-diff`, `ir-diff` | other output; note `same-names`: the two name tables hold the same names, so most likely only the order differs |
+| `ours-crash` | our compiler threw or did not finish |
+| `published-fails` | nothing to compare: the published compiler threw, or a `pos` unit that both reject alike |
+| `skipped`, `not-run` | see above |
+
+`test/matrix/<suite>.md` has the counts, `test/matrix/<suite>.xfail` every other unit with its reason class, from
+the rules in `test/sweep/reasons.txt`. A change of the matrix after a compiler change is a change of behaviour.
+
 ## Known limits
 
 - No JVM bytecode: `GenBCode` is a stub, so there are no `-d` classes and no `.class` files for macros;

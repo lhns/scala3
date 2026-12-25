@@ -83,7 +83,7 @@ class Sweep(o: Options):
       List(dir.toString -> "<out>", dir.toString.replace('\\', '/') -> "<out>", root.toString -> "<root>", root.toString.replace('\\', '/') -> "<root>")
         .foldLeft(s)((s, r) => s.replace(r._1, r._2))
         .replaceAll("@[0-9a-f]{5,8}\\b", "@H").replace("\r", "").replace("<root>/", "")
-    d.copy(file = clean(d.file).replace('\\', '/'), message = clean(d.message))
+    d.copy(file = clean(d.file.replace('\\', '/')), message = clean(d.message))
 
   private def files(dirs: List[Path]): Map[String, Path] =
     dirs.zipWithIndex.flatMap: (d, i) =>
@@ -136,7 +136,7 @@ class Sweep(o: Options):
             val listings = tasty.filter(_.endsWith(".tasty")).take(5).map: k =>
               def sections(f: Path) = Normalize.tastySections(published.printTasty(Files.readAllBytes(f)))
               (k, sections(fa(k)), sections(fb(k)))
-            val sameNames = listings.nonEmpty && listings.forall((_, x, y) => x._1 == y._1)
+            val sameNames = listings.nonEmpty && listings.forall((_, x, y) => x._1.nonEmpty && x._1 == y._1)
             val first = listings.headOption.map((k, x, y) => s"$k trees ${firstDiff(x._2.mkString("\n"), y._2.mkString("\n"))}").getOrElse("")
             Verdict("tasty-diff", s"$sets${tasty.size} of ${fb.size} files: ${tasty.take(5).mkString(" ")}\n$first\n${irs.take(2).mkString("\n")}",
               if sameNames && sets.isEmpty then "same-names" else "")
@@ -175,18 +175,20 @@ class Sweep(o: Options):
       var errors = false
       val verdict =
         try
-          val q = compile(published, u, qDir)
-          msQ = q.ms
-          if q.result.fatal then
-            fatal = true
-            Verdict("published-fails", q.result.crash.get)
-          else
-            val p = compile(ours, u, pDir)
-            msP = p.ms
-            log = Console.captured
-            fatal = p.result.fatal
-            errors = p.result.errors
-            compare(u, p, q, pDir, qDir)
+          // the two compilers share nothing (a class loader each), so they run at the same time
+          var p, q: Compiled | Null = null
+          Console.capture:
+            val other = Thread(() => q = compile(published, u, qDir), "published")
+            other.start()
+            p = compile(ours, u, pDir)
+            other.join()
+          if q == null then sys.error("the published compile did not finish")
+          msP = p.nn.ms
+          msQ = q.nn.ms
+          log = Console.captured
+          fatal = p.nn.result.fatal || q.nn.result.fatal
+          errors = p.nn.result.errors
+          compare(u, p.nn, q.nn, pDir, qDir)
         catch case e: Throwable =>
           fatal ||= e.isInstanceOf[OutOfMemoryError]
           Verdict("harness-error", s"$e\n${e.getStackTrace.take(10).mkString("\n")}")

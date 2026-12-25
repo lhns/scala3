@@ -27,7 +27,9 @@ class Compiler(val name: String, classpath: List[Path]):
   def printTasty(bytes: Array[Byte]): String =
     val c = loader.nn.loadClass("dotty.tools.dotc.core.tasty.TastyPrinter")
     val printer = c.getConstructor(classOf[Array[Byte]]).newInstance(bytes)
-    c.getMethod("showContents").invoke(printer).asInstanceOf[String].replaceAll("\u001b\\[[0-9;]*m", "")
+    // a printer crash only loses the `same-names` hint and the excerpt
+    try c.getMethod("showContents").invoke(printer).asInstanceOf[String].replaceAll("\u001b\\[[0-9;]*m", "")
+    catch case e: InvocationTargetException => s"TastyPrinter failed: ${e.getCause}"
 
   private def load(): Array[String] => Result =
     val l = URLClassLoader(classpath.map(_.toUri.toURL).toArray, ClassLoader.getPlatformClassLoader)
@@ -83,9 +85,8 @@ class Compiler(val name: String, classpath: List[Path]):
             Result(true, Nil, Some(s"$c\n$trace"), fatal)
     val t = Thread(null, task, s"$name-compile", 256L << 20)
     t.setDaemon(true)
-    Console.capture:
-      t.start()
-      t.join(timeoutSeconds * 1000L)
+    t.start()
+    t.join(timeoutSeconds * 1000L)
     if t.isAlive then Result(true, Nil, Some(s"timeout after ${timeoutSeconds}s"), fatal = true)
     else result.nn
 
