@@ -13,17 +13,19 @@ with the same diagnostics. Of the `same` units: 1960 both-fail, 4 ir-reordered.
 
 | Kind | Reason | Units |
 |---|---|---|
-| tasty-diff | member-order | 19 |
+| tasty-diff | member-order | 18 |
 | exit-diff | needs-other-jdk-modules | 9 |
 | published-fails | published-fails | 8 |
 | diag-diff | no-backend-check | 7 |
-| tasty-diff | expanded-tree-differs | 7 |
 | exit-diff | no-backend-check | 6 |
+| tasty-diff | expanded-tree-differs | 6 |
 | diag-diff | interpreter-failure | 3 |
 | diag-diff | needs-other-jdk-modules | 3 |
 | exit-diff | interpreter-missing-check | 3 |
 | diag-diff | help-text | 1 |
-| diag-diff | member-order | 1 |
+| diag-diff | order-dependent-choice | 1 |
+| tasty-diff | order-dependent-choice | 1 |
+| tasty-diff | tasty-undiagnosed | 1 |
 
 ## Skipped
 

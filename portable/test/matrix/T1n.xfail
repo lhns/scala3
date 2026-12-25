@@ -10,7 +10,7 @@ native/neg/i18458.scala exit-diff no-backend-check
 native/neg/i19248 exit-diff no-backend-check
 native/neg/i20946 exit-diff interpreter-missing-check
 native/neg/i20946a diag-diff interpreter-failure
-native/neg/i24914.scala diag-diff member-order
+native/neg/i24914.scala diag-diff order-dependent-choice
 native/neg/i8464.scala diag-diff needs-other-jdk-modules
 native/neg/i8984.scala published-fails published-fails
 native/neg/main-functions-nameclash.scala exit-diff no-backend-check
@@ -24,7 +24,7 @@ native/pos/export-enum.scala tasty-diff member-order
 native/pos/help.scala diag-diff help-text
 native/pos/i10343.scala diag-diff no-backend-check
 native/pos/i12949.scala tasty-diff member-order
-native/pos/i13739.scala tasty-diff member-order
+native/pos/i13739.scala tasty-diff order-dependent-choice
 native/pos/i14575.scala diag-diff no-backend-check
 native/pos/i14953.scala tasty-diff member-order
 native/pos/i14966a.scala tasty-diff member-order
@@ -38,7 +38,7 @@ native/pos/i19354.orig.scala exit-diff needs-other-jdk-modules
 native/pos/i21176-a tasty-diff member-order
 native/pos/i21176-b tasty-diff member-order
 native/pos/i21779 tasty-diff expanded-tree-differs
-native/pos/i22070 tasty-diff expanded-tree-differs
+native/pos/i22070 tasty-diff tasty-undiagnosed
 native/pos/i22527.scala published-fails published-fails
 native/pos/i22593a.scala tasty-diff member-order
 native/pos/i22593b tasty-diff member-order

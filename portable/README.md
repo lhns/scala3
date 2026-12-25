@@ -311,7 +311,14 @@ without positions before it counts as different (note `ir-reordered` if the two 
 | `skipped`, `not-run` | see above |
 
 `test/matrix/<suite>.md` has the counts, `test/matrix/<suite>.xfail` every other unit with its reason class, from
-the rules in `test/sweep/reasons.txt`. A change of the matrix after a compiler change is a change of behaviour.
+the rules in `test/sweep/reasons.txt`.
+
+Not everything is stable from run to run. A reused compiler orders some members by what it compiled before (the name
+table is global), and the published compiler by identity hashes, so `tasty-diff` units with `same-names`, the
+`order-dependent-choice` class and the `ir-reordered` notes change between runs: compare a new matrix with the old one
+unit by unit, and rerun a changed unit alone (`--filter`, `--rerun`, which starts a fresh compiler) before reading it as a
+change of behaviour. The T3 kinds were identical over two runs; in T1, rerunning the units that differed turned about a
+sixth of them into `same`.
 
 ## Known limits
 

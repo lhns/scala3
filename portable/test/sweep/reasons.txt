@@ -7,8 +7,8 @@ no-backend-check	(?s)^(exit|diag)-diff.*(too long|cannot exceed 254|overwrite on
 # -Ystop-after: the portable build has written .tasty by then, the published compiler's backend has not
 no-backend-output	^tasty-diff \S+/pos/i9267\.
 help-text	^diag-diff \S+/pos/help\.scala
-# candidates are tried or listed in another order (implicit search, overloads)
-member-order	^(diag|tasty)-diff \S+/(neg/i15264|neg/i24914|neg/given-pattern|pos/i13739)\b
+# which of two candidates an implicit search or overload reports or picks varies with the name table's history
+order-dependent-choice	^(diag|tasty)-diff \S+/(neg/i15264|neg/i24914|neg/given-pattern|pos/i13739)\b
 # ours fixes these, upstream 3.10.0 does not (portable/README.md, "What differs from upstream")
 upstream-fix	opaque-behind-alias|quote-inlined-from-other-file
 # portable stubs the semanticdb phases
@@ -23,13 +23,23 @@ interpreter-failure	^diag-diff \S+/neg/(25198|25724|i20946a|hidden-type-errors)\
 # the published compiler rejects what the interpreter lets through (scope, privateWithin, member checks...)
 interpreter-missing-check	(?s)^exit-diff \S+ \S*\nours passed
 # the interpreted expansion fails -Xcheck-macros or in the interpreter; the published one does not
+interpreter-xcheck-malformed-tree	(?s)^exit-diff.*ours failed.*Malformed tree
+interpreter-exprimpl-matcherror	(?s)^exit-diff.*MatchError: scala\.quoted\.runtime\.impl\.ExprImpl
+interpreter-uninterpretable-tree	(?s)^exit-diff.*could not be interpreted
+interpreter-assertion	(?s)^exit-diff.*ours failed.*AssertionError
 interpreter-failure	(?s)^exit-diff \S+ \S*\nours failed
 macro-error-position	^diag-diff \S+ positions-only
 macro-error-message	(?s)^diag-diff \S*-macros/.*(While expanding a macro|Failed to evaluate|Exception occurred|macro interpreter|Malformed tree)
 macro-diagnostics	^diag-diff \S*-macros/
+# ours compiles without an error but writes no .tasty for a unit that uses typeCheckErrors: not explained
+missing-tasty	^tasty-diff \S+/pos-macros/i26015\b
+# same name table, definitions in another order
+member-order	(?s)^tasty-diff \S+ same-names\n.*ours: +(DEFDEF|TYPEDEF)
+# no excerpt to judge by (TastyPrinter failed, or the listings differ outside names and trees)
+tasty-undiagnosed	(?s)^tasty-diff.*\.tasty trees \n
 # the interpreter builds the expanded trees itself (positions, Inlined/Ident/Select shapes, type sharing)
 expanded-tree-differs	^(tasty|ir)-diff \S*-macros/
 member-order	^tasty-diff \S+ same-names
 # macro expansions in tests/pos and tests/neg
 expanded-tree-differs	(?s)^(tasty|ir)-diff \S+/(pos|neg)/.*(INLINED|Macro|SHAREDtype)
-expanded-tree-differs	^tasty-diff \S+/pos/(i22070|i24894b)\b
+expanded-tree-differs	^tasty-diff \S+/pos/i24894b\b

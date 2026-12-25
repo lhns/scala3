@@ -1,8 +1,8 @@
 js/neg/25198 diag-diff interpreter-failure
 js/neg/25724 diag-diff interpreter-failure
-js/neg/given-pattern.scala diag-diff member-order
+js/neg/given-pattern.scala diag-diff order-dependent-choice
 js/neg/hidden-type-errors diag-diff interpreter-failure
-js/neg/i15264.scala diag-diff member-order
+js/neg/i15264.scala diag-diff order-dependent-choice
 js/neg/i15850-a.scala published-fails published-fails
 js/neg/i15850-b.scala exit-diff no-backend-check
 js/neg/i16343.scala diag-diff needs-other-jdk-modules
@@ -11,7 +11,7 @@ js/neg/i18458.scala exit-diff no-backend-check
 js/neg/i19248 exit-diff no-backend-check
 js/neg/i20946 exit-diff interpreter-missing-check
 js/neg/i20946a diag-diff interpreter-failure
-js/neg/i24914.scala diag-diff member-order
+js/neg/i24914.scala diag-diff order-dependent-choice
 js/neg/i8464.scala diag-diff needs-other-jdk-modules
 js/neg/i8984.scala published-fails published-fails
 js/neg/main-functions-nameclash.scala exit-diff no-backend-check
@@ -30,7 +30,7 @@ js/pos/i11128-wildcard.scala tasty-diff member-order
 js/pos/i12299.scala tasty-diff member-order
 js/pos/i13346.scala tasty-diff member-order
 js/pos/i13490.scala tasty-diff member-order
-js/pos/i13739.scala tasty-diff member-order
+js/pos/i13739.scala tasty-diff order-dependent-choice
 js/pos/i14575.scala diag-diff no-backend-check
 js/pos/i14953.scala tasty-diff member-order
 js/pos/i14966a.scala tasty-diff member-order
@@ -45,7 +45,7 @@ js/pos/i20080.scala published-fails published-fails
 js/pos/i21176-a tasty-diff member-order
 js/pos/i21176-b tasty-diff member-order
 js/pos/i21779 tasty-diff expanded-tree-differs
-js/pos/i22070 tasty-diff expanded-tree-differs
+js/pos/i22070 tasty-diff tasty-undiagnosed
 js/pos/i22593a.scala tasty-diff member-order
 js/pos/i22593b tasty-diff member-order
 js/pos/i24507-jframe.scala exit-diff needs-other-jdk-modules
@@ -58,7 +58,7 @@ js/pos/i6914.scala diag-diff no-backend-check
 js/pos/i7219.scala tasty-diff member-order
 js/pos/i7467.scala exit-diff needs-other-jdk-modules
 js/pos/i9267.scala tasty-diff no-backend-output
-js/pos/i9314.scala tasty-diff member-order
+js/pos/i9314.scala tasty-diff tasty-undiagnosed
 js/pos/i9780.scala exit-diff needs-other-jdk-modules
 js/pos/i9967.scala tasty-diff member-order
 js/pos/inline-trait-body-macro-suspend tasty-diff member-order
