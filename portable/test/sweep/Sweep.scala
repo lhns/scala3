@@ -5,7 +5,7 @@ import scala.jdk.CollectionConverters.*
 
 case class Options(
   suite: String = "T1", root: Path = Paths.get("."), limit: Int = 0, filter: String = "", rerun: Boolean = false,
-  keep: Boolean = false, recycle: Int = 200, timeout: Int = 180, budget: Int = 0, sample: Boolean = false, out: String = "")
+  keep: Boolean = false, recycle: Int = 200, timeout: Int = 180, budget: Int = 0, jobs: Int = 1, sample: Boolean = false, out: String = "")
 
 /** Exit codes: 0 done (or budget spent), 3 restart me (a compile hung or ran out of memory), 2 usage. */
 @main def sweepMain(args: String*): Unit =
@@ -22,15 +22,11 @@ case class Options(
     case "--recycle" :: v :: r => parse(r, o.copy(recycle = v.toInt))
     case "--timeout" :: v :: r => parse(r, o.copy(timeout = v.toInt))
     case "--budget" :: v :: r => parse(r, o.copy(budget = v.toInt))
+    case "--jobs" :: v :: r => parse(r, o.copy(jobs = v.toInt))
     case x :: _ => sys.error(s"unknown argument $x")
   val o = parse(args.toList, Options())
   Console.install()
-  // normalizing and printing trees recurse as deeply as compiling them
-  var status = 1
-  val t = Thread(null, () => status = Sweep(o).run(), "sweep", 256L << 20)
-  t.start()
-  t.join()
-  System.exit(status)
+  System.exit(Sweep(o).run())
 
 class Sweep(o: Options):
   private val out = Console.out
@@ -41,8 +37,11 @@ class Sweep(o: Options):
   private val work = portable.resolve("target/sweep/work").resolve(ProcessHandle.current.pid.toString)
   private val nsc = Jars.list(jars.resolve("nscplugin.cp")).head
   private val userCp = Map("js" -> Jars.list(jars.resolve("js-user.cp")), "native" -> Jars.list(jars.resolve("native-user.cp")))
-  private val published = Compiler("published", Jars.list(jars.resolve("ref-compiler.cp")))
-  private val ours = Compiler("ours", Jars.list(portable.resolve("target/jvm.cp")))
+  private val publishedCp = Jars.list(jars.resolve("ref-compiler.cp"))
+  private val oursCp = Jars.list(portable.resolve("target/jvm.cp"))
+
+  /** One worker's two compilers: nothing is shared between workers. */
+  private class Pair_(val published: Compiler, val ours: Compiler)
   private val sep = java.io.File.pathSeparator
 
   private case class Compiled(result: Result, out: List[Path], ms: Long)
@@ -62,7 +61,7 @@ class Sweep(o: Options):
       ++ target ++ dirFlags ++ (if isOurs && u.retain then List("-Yretain-trees") else Nil) ++ options
 
   /** The unit's steps in order, up to the first failing one. */
-  private def compile(c: Compiler, u: Unit_, dir: Path): Compiled =
+  private def compile(c: Compiler, isOurs: Boolean, u: Unit_, dir: Path): Compiled =
     val start = System.nanoTime
     var classpath = userCp(u.target)
     var outs = List.empty[Path]
@@ -72,7 +71,7 @@ class Sweep(o: Options):
     while !last.errors && steps.hasNext do
       val (step, i) = steps.next()
       val dest = Files.createDirectories(dir.resolve(s"s${i + 1}"))
-      last = c.compile(flags(u, step.options, c eq ours, classpath, dest) ++ step.files.map(_.toString), o.timeout)
+      last = c.compile(flags(u, step.options, isOurs, classpath, dest) ++ step.files.map(_.toString), o.timeout)
       diags ++= last.diags
       outs :+= dest
       classpath = dest :: classpath
@@ -101,7 +100,7 @@ class Sweep(o: Options):
 
   private case class Verdict(kind: String, diff: String, note: String = "")
 
-  private def compare(u: Unit_, p: Compiled, q: Compiled, pDir: Path, qDir: Path): Verdict =
+  private def compare(published: Compiler, u: Unit_, p: Compiled, q: Compiled, pDir: Path, qDir: Path): Verdict =
     val (a, b) = (p.result, q.result)
     if b.crash.isDefined then Verdict("published-fails", b.crash.get)
     else if a.crash.isDefined then Verdict("ours-crash", a.crash.get)
@@ -162,54 +161,68 @@ class Sweep(o: Options):
     val todo = units.filter(u => o.rerun || !Files.exists(resultFile(u)))
     out.println(s"${o.suite}: ${units.size} units, ${todo.size} to do")
     val start = System.currentTimeMillis
-    var done = 0
-    var status = 0
-    val it = todo.iterator
-    while status == 0 && it.hasNext && (o.budget == 0 || System.currentTimeMillis - start < o.budget * 1000L) do
-      val u = it.next()
-      if done > 0 && done % o.recycle == 0 then { published.recycle(); ours.recycle() }
-      val dir = work.resolve(done.toString)
-      delete(dir)
-      val (pDir, qDir) = (dir.resolve("ours"), dir.resolve("published"))
-      var msP, msQ = 0L
-      var log = ""
-      var fatal = false
-      var errors = false
-      val verdict =
-        try
-          // the two compilers share nothing (a class loader each), so they run at the same time
-          var p, q: Compiled | Null = null
-          Console.capture:
-            val other = Thread(() => q = compile(published, u, qDir), "published")
-            other.start()
-            p = compile(ours, u, pDir)
-            other.join()
-          if q == null then sys.error("the published compile did not finish")
-          msP = p.nn.ms
-          msQ = q.nn.ms
-          log = Console.captured
-          fatal = p.nn.result.fatal || q.nn.result.fatal
-          errors = p.nn.result.errors
-          compare(u, p.nn, q.nn, pDir, qDir)
-        catch case e: Throwable =>
-          fatal ||= e.isInstanceOf[OutOfMemoryError]
-          Verdict("harness-error", s"$e\n${e.getStackTrace.take(10).mkString("\n")}")
-      val json = ujson.Obj(
-        "unit" -> u.id, "kind" -> verdict.kind, "status" -> (if verdict.kind == "same" then "pass" else if verdict.kind == "published-fails" then "excluded" else "fail"),
-        "note" -> verdict.note.trim, "errors" -> errors, "diff" -> verdict.diff.take(4000), "ms" -> msP.toInt, "publishedMs" -> msQ.toInt)
-      if verdict.kind == "ours-crash" && log.nonEmpty then json("log") = log.take(2000)
-      val file = resultFile(u)
-      Files.createDirectories(file.getParent)
-      val tmp = file.resolveSibling(file.getFileName.toString + ".tmp")
-      Files.writeString(tmp, ujson.write(json, indent = 1))
-      Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING)
-      done += 1
-      if verdict.kind != "same" then out.println(s"${verdict.kind} ${u.id} (${msP}ms/${msQ}ms)")
-      if done % 50 == 0 then
-        val rt = Runtime.getRuntime
-        out.println(f"-- $done/${todo.size}, ${(System.currentTimeMillis - start) / 1000.0 / done}%.2f s/unit, heap ${(rt.totalMemory - rt.freeMemory) >> 20}MB")
-      if !o.keep then delete(dir)
-      if fatal then status = 3
-    out.println(s"${o.suite}: $done done, ${todo.size - done} left")
+    val next = java.util.concurrent.atomic.AtomicInteger()
+    val done = java.util.concurrent.atomic.AtomicInteger()
+    @volatile var status = 0
+    def worker(): Unit =
+      val compilers = Pair_(Compiler("published", publishedCp), Compiler("ours", oursCp))
+      var mine = 0
+      var i = next.getAndIncrement()
+      while status == 0 && i < todo.size && (o.budget == 0 || System.currentTimeMillis - start < o.budget * 1000L) do
+        if mine > 0 && mine % o.recycle == 0 then { compilers.published.recycle(); compilers.ours.recycle() }
+        mine += 1
+        if runUnit(compilers, todo(i), work.resolve(i.toString)) then status = 3
+        val n = done.incrementAndGet()
+        if n % 50 == 0 then
+          val rt = Runtime.getRuntime
+          out.println(f"-- $n/${todo.size}, ${(System.currentTimeMillis - start) / 1000.0 / n}%.2f s/unit, heap ${(rt.totalMemory - rt.freeMemory) >> 20}MB")
+        i = next.getAndIncrement()
+    val workers = List.tabulate(o.jobs): n =>
+      // normalizing and printing trees recurse as deeply as compiling them
+      val t = Thread(null, () => worker(), s"worker-$n", 256L << 20)
+      t.start()
+      t
+    workers.foreach(_.join())
+    out.println(s"${o.suite}: ${done.get} done, ${todo.size - done.get} left")
     if !o.keep && status == 0 then delete(work)
     status
+
+  /** Compiles and compares one unit and writes its result; true if this JVM has to be restarted. */
+  private def runUnit(compilers: Pair_, u: Unit_, dir: Path): Boolean =
+    delete(dir)
+    val (pDir, qDir) = (dir.resolve("ours"), dir.resolve("published"))
+    var msP, msQ = 0L
+    var log = ""
+    var fatal = false
+    var errors = false
+    val verdict =
+      try
+        // the two compilers share nothing (a class loader each), so they run at the same time
+        var p, q: Compiled | Null = null
+        Console.capture:
+          val other = Thread(() => q = compile(compilers.published, false, u, qDir), "published")
+          other.start()
+          p = compile(compilers.ours, true, u, pDir)
+          other.join()
+        if q == null then sys.error("the published compile did not finish")
+        msP = p.nn.ms
+        msQ = q.nn.ms
+        log = Console.captured
+        fatal = p.nn.result.fatal || q.nn.result.fatal
+        errors = p.nn.result.errors
+        compare(compilers.published, u, p.nn, q.nn, pDir, qDir)
+      catch case e: Throwable =>
+        fatal ||= e.isInstanceOf[OutOfMemoryError]
+        Verdict("harness-error", s"$e\n${e.getStackTrace.take(10).mkString("\n")}")
+    val json = ujson.Obj(
+      "unit" -> u.id, "kind" -> verdict.kind, "status" -> (if verdict.kind == "same" then "pass" else if verdict.kind == "published-fails" then "excluded" else "fail"),
+      "note" -> verdict.note.trim, "errors" -> errors, "diff" -> verdict.diff.take(4000), "ms" -> msP.toInt, "publishedMs" -> msQ.toInt)
+    if verdict.kind == "ours-crash" && log.nonEmpty then json("log") = log.take(2000)
+    val file = resultFile(u)
+    Files.createDirectories(file.getParent)
+    val tmp = file.resolveSibling(file.getFileName.toString + ".tmp")
+    Files.writeString(tmp, ujson.write(json, indent = 1))
+    Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING)
+    if verdict.kind != "same" then out.println(s"${verdict.kind} ${u.id} (${msP}ms/${msQ}ms)")
+    if !o.keep then delete(dir)
+    fatal

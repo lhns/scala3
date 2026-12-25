@@ -285,7 +285,7 @@ test/sweep/run.sh report                     # test/matrix/<suite>.md and .xfail
 
 Results are one JSON file per unit in `target/sweep/<suite>/`; units that have one are skipped, so an interrupted
 run is resumed by starting it again (`--rerun` recompiles, `--budget SECONDS` stops cleanly, `--limit N --sample`
-spreads N units over the suite). `SWEEP_XMX` is the heap (default 3g). Units are found as upstream's vulpix finds
+spreads N units over the suite, `--jobs N` compiles N units at once). `SWEEP_XMX` is the heap (default 3g). Units are found as upstream's vulpix finds
 them: a file, or a directory compiled in the order of its `_N` suffixes, with the `//> using options` of each step's
 files and vulpix's flags that change what compiles (`-Wsafe-init` for `pos`, `-Xcheck-macros` for the macro suites,
 `-indent -Yno-deep-subtypes -Yno-double-bindings`). Unlike upstream it leaves out `-Ycheck:all`, `-Xsemanticdb`,

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the sweep harness (once per change) and runs it: portable/test/sweep/run.sh --suite T1 [options]
-#   --filter REGEX  --limit N  --sample  --rerun  --keep  --budget SECONDS  --recycle N  --timeout SECONDS  --out DIR
+#   --filter REGEX  --limit N  --sample  --rerun  --keep  --budget SECONDS  --jobs N  --recycle N  --timeout SECONDS  --out DIR
 # Needs test/fetch-jars.sh's jars and target/jvm.cp (README.md, "Tests"). `run.sh report` writes the matrix.
 # SWEEP_XMX (default 3g) is the heap of the one JVM that runs both compilers. A compile that hangs or runs out
 # of memory ends that JVM; it is restarted here and goes on with the next unit (results are per unit, on disk).

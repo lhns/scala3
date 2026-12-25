@@ -90,26 +90,28 @@ class Compiler(val name: String, classpath: List[Path]):
     if t.isAlive then Result(true, Nil, Some(s"timeout after ${timeoutSeconds}s"), fatal = true)
     else result.nn
 
-/** The compilers print to stdout/stderr (crash reports, -Xprint): kept per compile, not on the console.
- *  Installed before any compiler is loaded, so that their `scala.Console` sees these streams too.
+/** The compilers print to stdout/stderr (crash reports, -Xprint): kept per unit, not on the console. The
+ *  buffer is inherited by the threads the unit starts. Installed before any compiler is loaded, so that their
+ *  `scala.Console` sees these streams too.
  */
 object Console:
   val out: PrintStream = System.out
-  private var buffer = ByteArrayOutputStream()
-  private var active = false
+  private val buffer = InheritableThreadLocal[ByteArrayOutputStream | Null]()
   private val stream = PrintStream(new OutputStream:
-    def write(b: Int): Unit = if active && buffer.size < 100000 then buffer.write(b)
-    override def write(b: Array[Byte], off: Int, len: Int): Unit = if active && buffer.size < 100000 then buffer.write(b, off, len)
+    def write(b: Int): Unit =
+      val o = buffer.get
+      if o != null && o.size < 100000 then o.write(b)
+    override def write(b: Array[Byte], off: Int, len: Int): Unit =
+      val o = buffer.get
+      if o != null && o.size < 100000 then o.write(b, off, len)
   , true, "UTF-8")
   def install(): Unit =
     System.setOut(stream)
     System.setErr(stream)
   def capture(op: => Unit): Unit =
-    buffer = ByteArrayOutputStream()
-    active = true
-    try op
-    finally active = false
-  def captured: String = buffer.toString("UTF-8")
+    buffer.set(ByteArrayOutputStream())
+    op
+  def captured: String = buffer.get.nn.toString("UTF-8")
 
 object Jars:
   private def path(s: String): Path =
